@@ -76,7 +76,7 @@ def record_movement(body: MovementIn, user: CurrentUser = Depends(get_current_us
 
 def _sales(db, start: str, end: str) -> list[dict]:
     fields = ("id,opened_at,paid_at,total_amount,discount_amount,tax_amount,"
-              "payment_method,card_type,order_source,payment_status")
+              "payment_method,card_type,order_source,payment_status,status")
     # Immediate payments have paid_at=NULL in the existing POS schema. COD
     # settlements carry paid_at and belong to the shift that collected them.
     immediate = _page_rows(db.table("transactions").select(fields)
@@ -154,6 +154,15 @@ def build_shift_report(db, shift: dict, closed_at: datetime, counted_cash: float
     # cash, or handed over from the drawer when the customer paid online.
     rider_fees_cash = Decimal("0")
     rider_fees_deductible = Decimal("0")
+    # Paid sales -> gross sales bridge, so the shift report adds up to the
+    # Command Center's "Paid sales" figure (2026-11-30, Sir Joe's question).
+    paid_sales = Decimal("0")
+    grab_in_paid = Decimal("0")
+    pos_delivery_fees = Decimal("0")
+    # Paid orders voided before close: the money was taken (it's still in the
+    # payment totals and the drawer), but it was never a sale.
+    voided_total = Decimal("0")
+    voided_ids: set[str] = set()
     for sale in sales:
         linked = digital.get(sale["id"])
         method = (linked or {}).get("payment_method") or sale.get("payment_method") or "Unspecified"
@@ -167,12 +176,20 @@ def build_shift_report(db, shift: dict, closed_at: datetime, counted_cash: float
         # include it in transactions.total_amount.
         received = money(sale["total_amount"]) + (Decimal("0") if linked else delivery.get(sale["id"], Decimal("0")))
         payments[method] = payments.get(method, Decimal("0")) + received
+        if sale.get("status") == "voided":
+            voided_total += received
+            voided_ids.add(sale["id"])
+            continue
+        paid_sales += money(sale["total_amount"])
         if method == "Grab":
+            grab_in_paid += money(sale["total_amount"])
             # Grab's own rider delivers it, so no fee leaves the drawer either.
             grab_total += received
             grab_orders += 1
             continue
         fee = delivery.get(sale["id"], Decimal("0"))
+        if not linked:
+            pos_delivery_fees += fee
         if method == "Cash":
             rider_fees_cash += fee
         else:
@@ -188,16 +205,29 @@ def build_shift_report(db, shift: dict, closed_at: datetime, counted_cash: float
     paid_in = sum((money(m["amount"]) for m in movements if m["kind"] == "paid_in"), Decimal("0"))
     transfers = sum((money(m["amount"]) for m in movements if m["kind"] == "owner_transfer"), Decimal("0"))
     refunds = sum((money(m["amount"]) for m in movements if m["kind"] == "cash_refund"), Decimal("0"))
-    # A refund of a Grab order still leaves the drawer, but its sale was never
-    # in gross, so it doesn't come off net sales either.
+    # A cash refund always leaves the drawer, but only comes off net sales
+    # when its order was counted in some shift's gross: not a Grab order
+    # (never in gross), not one voided during this shift (left out above),
+    # and not one an earlier shift closed after it was already voided.
     refund_tx_ids = [m["transaction_id"] for m in movements if m["kind"] == "cash_refund" and m.get("transaction_id")]
-    grab_refund_ids = {
-        row["id"] for row in (db.table("transactions").select("id,payment_method").in_("id", refund_tx_ids)
-                              .execute().data if refund_tx_ids else [])
-        if row.get("payment_method") == "grab"
+    refund_txs = {
+        row["id"]: row for row in (db.table("transactions").select("id,payment_method,voided_at").in_("id", refund_tx_ids)
+                                   .execute().data if refund_tx_ids else [])
     }
-    grab_refunds = sum((money(m["amount"]) for m in movements
-                        if m["kind"] == "cash_refund" and m.get("transaction_id") in grab_refund_ids), Decimal("0"))
+
+    def _never_in_gross(tx_id) -> bool:
+        if not tx_id:
+            return False
+        if tx_id in voided_ids:
+            return True
+        row = refund_txs.get(tx_id) or {}
+        if row.get("payment_method") == "grab":
+            return True
+        voided_at = row.get("voided_at")
+        return bool(voided_at) and datetime.fromisoformat(voided_at) < datetime.fromisoformat(start)
+
+    refunds_not_in_gross = sum((money(m["amount"]) for m in movements
+                                if m["kind"] == "cash_refund" and _never_in_gross(m.get("transaction_id"))), Decimal("0"))
     starting = money(shift["starting_cash"])
     cash_payments = payments.get("Cash", Decimal("0"))
     try:
@@ -226,10 +256,13 @@ def build_shift_report(db, shift: dict, closed_at: datetime, counted_cash: float
         "register_name": "Shared register",
         "opened_by": shift["opened_by"], "payments": {k: float(v) for k, v in sorted(payments.items())},
         "sales": {"gross": float(gross), "discounts": float(discounts),
-                  "cash_refunds": float(refunds), "net": float(gross - discounts - (refunds - grab_refunds)),
-                  "taxes": float(taxes), "order_count": len(sales),
+                  "cash_refunds": float(refunds), "net": float(gross - discounts - (refunds - refunds_not_in_gross)),
+                  "taxes": float(taxes), "order_count": len(sales) - len(voided_ids),
                   "grab_settlement": float(grab_total), "grab_orders": grab_orders,
-                  "delivery_fees": float(rider_fees_cash + rider_fees_deductible)},
+                  "delivery_fees": float(rider_fees_cash + rider_fees_deductible),
+                  "paid_sales": float(paid_sales), "grab_in_paid": float(grab_in_paid),
+                  "pos_delivery_fees": float(pos_delivery_fees),
+                  "voided_paid": float(voided_total), "voided_orders": len(voided_ids)},
         "cash_drawer": {"starting_cash": float(starting), "cash_payments": float(cash_payments),
                         "cash_refunds": float(refunds), "paid_in": float(paid_in),
                         "operating_expenses": float(expense_total), "owner_transfers": float(transfers),

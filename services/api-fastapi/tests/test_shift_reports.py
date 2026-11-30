@@ -128,5 +128,49 @@ class ShiftReportTests(unittest.TestCase):
         self.assertEqual(report["sales"]["net"], 500)
         self.assertEqual(report["cash_drawer"]["expected_cash"], 570)
 
+    def test_paid_sales_bridge_adds_up_and_voided_orders_stay_out_of_gross(self):
+        start = "2026-10-09T16:00:00+00:00"
+        during = "2026-10-10T01:00:00+00:00"
+        def sale(key, amount, method, discount=0, status="completed"):
+            return {"id": key, "opened_at": during, "paid_at": None, "total_amount": amount,
+                    "discount_amount": discount, "tax_amount": 0, "payment_method": method,
+                    "card_type": None, "payment_status": "paid", "status": status}
+        transactions = [
+            sale("cash", 450, "cash", discount=50),
+            sale("grab", 800, "grab"),
+            sale("pos-delivery", 300, "gcash"),
+            sale("voided-cash", 200, "cash", status="voided"),
+            sale("voided-gcash", 120, "gcash", status="voided"),
+            # Sold and frozen into an earlier shift's gross, voided this shift.
+            {**sale("earlier", 90, "cash", status="voided"), "opened_at": "2026-10-09T10:00:00+00:00",
+             "voided_at": "2026-10-10T00:30:00+00:00"},
+            # Voided before the earlier shift closed, so never in any gross.
+            {**sale("void-before", 70, "cash", status="voided"), "opened_at": "2026-10-09T10:00:00+00:00",
+             "voided_at": "2026-10-09T11:00:00+00:00"},
+        ]
+        transactions[3]["voided_at"] = transactions[4]["voided_at"] = during
+        def refund(key, tx, amount):
+            return {"id": key, "business_day_id": "shift", "kind": "cash_refund", "purpose": "Voided order",
+                    "amount": amount, "transaction_id": tx, "created_at": during, "profiles": {"full_name": "Ana"}}
+        db = DB(business_settings=[], transactions=transactions, digital_orders=[],
+                deliveries=[{"id": "d1", "transaction_id": "pos-delivery", "delivery_fee": 40}], cash_expenses=[],
+                shift_cash_movements=[refund("r1", "voided-cash", 200), refund("r2", "earlier", 90),
+                                      refund("r3", "void-before", 70)])
+        shift = {"id": "shift", "shift_number": 45, "business_date": "2026-10-10",
+                 "opened_at": start, "opened_by": "ana", "starting_cash": 100}
+        report = build_shift_report(db, shift, datetime(2026, 10, 10, 8, tzinfo=timezone.utc), 0)
+        sales = report["sales"]
+        # Paid sales matches the Command Center: non-voided, total_amount, Grab included.
+        self.assertEqual(sales["paid_sales"], 1550)
+        self.assertEqual(sales["paid_sales"] - sales["grab_in_paid"] + sales["discounts"] + sales["pos_delivery_fees"],
+                         sales["gross"])
+        self.assertEqual((sales["gross"], sales["discounts"], sales["pos_delivery_fees"]), (840, 50, 40))
+        self.assertEqual((sales["voided_paid"], sales["voided_orders"], sales["order_count"]), (320, 2, 3))
+        # Only the refund for an order an earlier shift counted comes off net.
+        self.assertEqual(sales["net"], 840 - 50 - 90)
+        # The drawer still sees every peso that came in and went out.
+        self.assertEqual(report["payments"]["Cash"], 450 + 200)
+        self.assertEqual(report["cash_drawer"]["cash_refunds"], 360)
+
 
 if __name__ == "__main__": unittest.main()

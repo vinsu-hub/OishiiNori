@@ -130,7 +130,7 @@ export default function CommandCenter() {
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h2 className="font-corp-display text-xl font-semibold">Paid sales</h2>
-              <p className="text-sm text-muted-foreground">Recorded orders, grouped by the date they were placed. Unpaid and voided orders are excluded.</p>
+              <p className="text-sm text-muted-foreground">What customers actually paid, after discounts and including Grab, grouped by the date orders were placed (12 AM–12 AM). Unpaid and voided orders are excluded. Shift reports' gross sales differ: they leave out Grab and add back discounts and POS delivery fees.</p>
             </div>
             <div className="flex flex-wrap items-end gap-2">
               <div className="space-y-1">

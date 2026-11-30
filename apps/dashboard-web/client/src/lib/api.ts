@@ -2559,7 +2559,8 @@ export interface ShiftReport {
   register_name: string;
   payments: Record<string, number>;
   /** grab_settlement / grab_orders: Grab orders, kept out of gross and net sales (reports closed from 2026-10-21; absent before). */
-  sales: { gross: number; discounts: number; cash_refunds: number; net: number; taxes: number; order_count: number; grab_settlement?: number; grab_orders?: number };
+  /** paid_sales .. voided_orders: Paid sales -> gross sales bridge (reports closed from 2026-11-30; absent before). */
+  sales: { gross: number; discounts: number; cash_refunds: number; net: number; taxes: number; order_count: number; grab_settlement?: number; grab_orders?: number; paid_sales?: number; grab_in_paid?: number; pos_delivery_fees?: number; voided_paid?: number; voided_orders?: number };
   cash_drawer: { starting_cash: number; cash_payments: number; cash_refunds: number; paid_in: number; paid_out: number; operating_expenses: number; owner_transfers: number; rider_fees_cash?: number; rider_fees_deductible?: number; boat_deposits_in?: number; boat_deposits_out?: number; expected_cash: number; actual_cash: number | null; difference: number | null };
   entries: ShiftMovement[];
   /** Closed by an End-of-Day override; an executive still has to enter the counted cash. */
