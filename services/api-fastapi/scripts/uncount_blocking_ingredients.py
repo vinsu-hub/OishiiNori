@@ -27,6 +27,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--all", action="store_true",
+                        help="every counted ingredient, not just the ones blocking an item right now (until the official count)")
     parser.add_argument("--backup", help="JSON file to save the affected ingredients to first (required with --apply)")
     args = parser.parse_args()
     if args.apply and not args.backup:
@@ -57,23 +59,34 @@ def main() -> int:
                 continue
             blocked[ing["id"]].append(f"{product.get('name', '?')} ({size.get('size_label', '?')})")
 
-    if not blocked:
-        print("No counted ingredient is blocking a menu item. Nothing to do.")
+    if blocked:
+        print(f"{len(blocked)} ingredient(s) blocking menu items:")
+        for ing_id, items in sorted(blocked.items(), key=lambda kv: ingredients[kv[0]]["name"]):
+            ing = ingredients[ing_id]
+            print(f"  {ing['name']}: {float(ing['current_stock']):g} {ing['base_unit']} -> blocks {', '.join(sorted(set(items)))}")
+    targets = [i for i in ingredients.values() if is_counted(i)] if args.all else [ingredients[i] for i in blocked]
+    if args.all:
+        print(f"--all: {len(targets)} counted ingredient(s) will be set to 'Not counted yet'.")
+    if not targets:
+        print("Nothing to do.")
         return 0
-    print(f"{len(blocked)} ingredient(s) blocking menu items:")
-    for ing_id, items in sorted(blocked.items(), key=lambda kv: ingredients[kv[0]]["name"]):
-        ing = ingredients[ing_id]
-        print(f"  {ing['name']}: {float(ing['current_stock']):g} {ing['base_unit']} -> blocks {', '.join(sorted(set(items)))}")
     if not args.apply:
         print("\nDry run -- add --apply --backup <file.json>")
         return 0
 
-    rows = [ingredients[i] for i in blocked]
+    rows = targets
     with open(os.path.expanduser(args.backup), "w") as f:
         json.dump({"taken_at": datetime.now(timezone.utc).isoformat(), "ingredients": rows}, f, indent=1, default=str)
     print(f"Backup: {args.backup}")
-    db.table("ingredients").update({"last_counted_at": None}).in_("id", list(blocked)).execute()
-    print(f"Done: {len(blocked)} ingredient(s) set to 'Not counted yet'.")
+    ids = [r["id"] for r in rows]
+    for start in range(0, len(ids), 100):
+        db.table("ingredients").update({"last_counted_at": None}).in_("id", ids[start:start + 100]).execute()
+    # Ingredient edits don't bump live_version (0077), so POS menus would keep
+    # their cached availability until the next order: bump it here.
+    version = db.table("live_version").select("version").eq("id", 1).execute().data
+    if version:
+        db.table("live_version").update({"version": version[0]["version"] + 1}).eq("id", 1).execute()
+    print(f"Done: {len(ids)} ingredient(s) set to 'Not counted yet'; POS menus refresh within ~10 s.")
     return 0
 
 
