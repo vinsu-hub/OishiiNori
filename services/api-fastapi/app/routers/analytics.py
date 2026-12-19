@@ -42,16 +42,16 @@ def get_sales_trend(
     start, end = _range_bounds(date_from, date_to)
     result = (
         supabase.table("transactions")
-        .select("sales_at, total_amount")
-        .gte("sales_at", start)
-        .lte("sales_at", end)
+        .select("opened_at, total_amount")
+        .gte("opened_at", start)
+        .lte("opened_at", end)
         .neq("status", "voided")
         .execute()
     )
 
     by_day: dict[str, dict[str, float]] = defaultdict(lambda: {"revenue": 0.0, "order_count": 0})
     for t in result.data:
-        day_key = t["sales_at"][:10]
+        day_key = t["opened_at"][:10]
         by_day[day_key]["revenue"] += float(t["total_amount"])
         by_day[day_key]["order_count"] += 1
 
@@ -83,8 +83,8 @@ def _aggregate_items_sold(supabase, date_from: date, date_to: date) -> list[dict
     tx_result = (
         supabase.table("transactions")
         .select("id")
-        .gte("sales_at", start)
-        .lte("sales_at", end)
+        .gte("opened_at", start)
+        .lte("opened_at", end)
         .neq("status", "voided")
         .execute()
     )

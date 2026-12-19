@@ -45,9 +45,7 @@ class Query:
 
 class DB:
     def __init__(self, rows):
-        # transactions.sales_at is a generated column (migration 0091).
-        self.rows = {**rows, "transactions": [
-            {**t, "sales_at": t.get("scheduled_for") or t["opened_at"]} for t in rows.get("transactions", [])]}
+        self.rows = rows
 
     def table(self, name):
         return Query(self.rows.get(name, []))

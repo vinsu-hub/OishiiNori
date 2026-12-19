@@ -1,8 +1,4 @@
-"""Order history by sales day, combining POS sales and digital order staging.
-
-An advance order is listed on its pickup day (transactions.sales_at /
-digital_orders.history_at, migration 0091), not the day it was punched. A
-declined online order stays on the day it was placed."""
+"""Placed-date order history, combining POS sales and digital order staging."""
 
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
@@ -117,7 +113,6 @@ def _build_entry(
     tx_id = tx["id"] if tx else None
     digital_id = digital["id"] if digital else None
     placed_at = digital["created_at"] if digital else tx["opened_at"]
-    sales_at = digital["history_at"] if digital else tx["sales_at"]
     delivery = (digital_delivery.get(digital_id) if digital else None) or (tx_delivery.get(tx_id) if tx else None)
     fee = _money((delivery or {}).get("delivery_fee"))
     discount_amount = _money((tx or {}).get("discount_amount"))
@@ -167,8 +162,7 @@ def _build_entry(
         "digital_order_id": digital_id,
         "order_number": (digital or {}).get("order_number") or (tx or {}).get("order_number"),
         "placed_at": placed_at,
-        "sales_at": sales_at,
-        "period": _period(sales_at),
+        "period": _period(placed_at),
         "labels": _labels(tx, digital),
         "status": (tx or {}).get("status") or (digital or {}).get("status"),
         "approval_status": (digital or {}).get("status"),
@@ -196,7 +190,6 @@ def _build_entry(
         "owner_request_note": (tx or {}).get("owner_request_note"),
         "related_transaction_id": (tx or {}).get("related_transaction_id"),
         "void_reason": (tx or {}).get("void_reason"),
-        "rejected_reason": (digital or {}).get("rejected_reason"),
         "refund_status": (refund or {}).get("status"),
         "refund_reason": (refund or {}).get("reason"),
         "cash_refund_paid": float(payout),
@@ -225,10 +218,10 @@ def list_order_history(on_date: date | None = Query(None, alias="date"), user: C
     db = get_supabase()
     selected = on_date or (_current_history_date() if business_day else today_ph())
     start, end = _history_day_bounds_utc(selected) if business_day else ph_day_bounds_utc(selected)
-    tx_day = _page_rows(db.table("transactions").select("*").gte("sales_at", start).lte("sales_at", end)
-                        .order("sales_at").order("id"))
-    digital_day = _page_rows(db.table("digital_orders").select("*").gte("history_at", start).lte("history_at", end)
-                             .order("history_at").order("id"))
+    tx_day = _page_rows(db.table("transactions").select("*").gte("opened_at", start).lte("opened_at", end)
+                        .order("opened_at").order("id"))
+    digital_day = _page_rows(db.table("digital_orders").select("*").gte("created_at", start).lte("created_at", end)
+                             .order("created_at").order("id"))
     digital_day_ids = {row["id"] for row in digital_day}
     tx_by_id = {row["id"]: row for row in tx_day}
     linked_ids = [row["transaction_id"] for row in digital_day if row.get("transaction_id") and row["transaction_id"] not in tx_by_id]
@@ -271,9 +264,10 @@ def list_order_history(on_date: date | None = Query(None, alias="date"), user: C
     )
     history = [_build_entry(tx_by_id.get(row.get("transaction_id")), row, *parts) for row in digital_day]
     for row in tx_day:
-        # A linked digital order belongs to its own history_at date. That
-        # date's digital row is the canonical history entry.
+        # A linked digital order belongs to its own placed date. That date's
+        # digital row is the canonical history entry, even for an advance
+        # transaction opened days later.
         if row["id"] not in linked_transaction_ids:
             history.append(_build_entry(row, None, *parts))
-    history.sort(key=lambda row: (row["sales_at"], row["id"]), reverse=True)
+    history.sort(key=lambda row: (row["placed_at"], row["id"]), reverse=True)
     return history

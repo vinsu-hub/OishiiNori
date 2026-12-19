@@ -46,7 +46,7 @@ function OrderCard({ order }: { order: OrderHistoryEntry }) {
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="font-corp-display text-lg font-semibold">{order.order_number != null ? `#${order.order_number}` : order.id.slice(0, 8).toUpperCase()}</p>
-          <p className="text-xs text-muted-foreground">{order.scheduled_for ? `For ${phDateTime.format(new Date(order.scheduled_for))} · placed ${phDateTime.format(new Date(order.placed_at))}` : `Placed ${phTime.format(new Date(order.placed_at))}`}</p>
+          <p className="text-xs text-muted-foreground">Placed {phTime.format(new Date(order.placed_at))}</p>
         </div>
         <Badge variant={cancelled ? 'destructive' : order.payment_status === 'paid' ? 'secondary' : 'gold'}>
           {cancelled ? order.status : paymentLabel}
@@ -65,7 +65,6 @@ function OrderCard({ order }: { order: OrderHistoryEntry }) {
             <Detail label="Placed" value={phDateTime.format(new Date(order.placed_at))} />
             <Detail label="Order status" value={order.status} />
             <Detail label="Online approval" value={order.approval_status} />
-            <Detail label="Declined because" value={order.rejected_reason} />
             <Detail label="Kitchen" value={order.kitchen_status} />
             <Detail label="Scheduled for" value={order.scheduled_for ? phDateTime.format(new Date(order.scheduled_for)) : null} />
             <Detail label="Completed" value={order.closed_at ? phDateTime.format(new Date(order.closed_at)) : null} />
@@ -183,7 +182,7 @@ export default function OrderHistory() {
   return <DashboardLayout title="Order History">
     <div className="space-y-5 p-4 sm:p-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div><h1 className="font-corp-display text-2xl font-semibold">Order History</h1><p className="text-sm text-muted-foreground">Orders from 10:00 PM the previous Manila date through 9:59 PM on the selected date, including pending and voided orders. Advance orders are listed on their pickup or delivery day.</p></div>
+        <div><h1 className="font-corp-display text-2xl font-semibold">Order History</h1><p className="text-sm text-muted-foreground">Orders from 10:00 PM the previous Manila date through 9:59 PM on the selected date, including pending and voided orders.</p></div>
         <div className="flex flex-wrap items-end gap-2">
           <label className="space-y-1 text-xs font-medium">Date <Input type="date" max={currentDate} value={date} onChange={(event) => { if (!event.target.value) return; requestVersion.current++; setFollowCurrentDate(false); setLoading(true); setOrders([]); setDate(event.target.value); }} className="w-44" /></label>
           <Button type="button" variant="outline" onClick={() => { setLoading(true); load(); }}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>

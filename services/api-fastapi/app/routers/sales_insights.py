@@ -55,15 +55,14 @@ def _page_rows(query) -> list[dict]:
 
 
 def _transactions(db, start: datetime, end: datetime) -> list[dict]:
-    """Dated by sales_at (0091): an advance order is a sale on its pickup day."""
     query = (
         db.table("transactions")
-        .select("id, sales_at, total_amount, order_type, order_source, payment_method, card_type")
-        .gte("sales_at", start.astimezone(timezone.utc).isoformat())
-        .lt("sales_at", end.astimezone(timezone.utc).isoformat())
+        .select("id, opened_at, total_amount, order_type, order_source, payment_method, card_type")
+        .gte("opened_at", start.astimezone(timezone.utc).isoformat())
+        .lt("opened_at", end.astimezone(timezone.utc).isoformat())
         .neq("status", "voided")
         .eq("payment_status", "paid")
-        .order("sales_at")
+        .order("opened_at")
         .order("id")
     )
     return _page_rows(query)
@@ -160,10 +159,7 @@ def get_sales_insights(
     comparison_end = min(previous_end, previous_start + (as_of - start)) if as_of < end else previous_end
 
     db = get_supabase()
-    # Through the end of today, not just now: an advance order already paid
-    # but due later today is today's sale.
-    current_end = min(end, datetime.combine(now.date() + timedelta(days=1), time.min, PH_TZ))
-    current = _transactions(db, start, current_end)
+    current = _transactions(db, start, as_of)
     previous = _transactions(db, previous_start, comparison_end)
     revenue = sum(float(row["total_amount"]) for row in current)
     previous_revenue = sum(float(row["total_amount"]) for row in previous)
@@ -191,7 +187,7 @@ def get_sales_insights(
         for target in (by_payment[method], by_payment_source[(source, method)]):
             target["revenue"] += value
             target["order_count"] += 1
-        opened = datetime.fromisoformat(row["sales_at"].replace("Z", "+00:00")).astimezone(PH_TZ)
+        opened = datetime.fromisoformat(row["opened_at"].replace("Z", "+00:00")).astimezone(PH_TZ)
         bucket = opened.strftime("%Y-%m-%dT%H") if period == "day" else opened.date().isoformat()
         for target in (by_type[kind], by_source[source], hourly[opened.hour], series[bucket]):
             target["revenue"] += value
@@ -233,10 +229,10 @@ def get_sales_insights(
     points = []
     cursor = start
     step = timedelta(hours=1) if period == "day" else timedelta(days=1)
-    while cursor < current_end:
+    while cursor < as_of:
         key = cursor.strftime("%Y-%m-%dT%H") if period == "day" else cursor.date().isoformat()
-        if cursor < as_of or key in series:
-            points.append({"bucket": key, **series[key]})
+        totals = series[key]
+        points.append({"bucket": key, **totals})
         cursor += step
 
     peak_hour = max(hourly, key=lambda hour: hourly[hour]["revenue"]) if hourly else None

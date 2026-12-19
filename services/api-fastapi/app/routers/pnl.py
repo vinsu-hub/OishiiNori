@@ -61,8 +61,8 @@ def get_pnl(period: PnLPeriod = Query("today"), user: CurrentUser = Depends(get_
     tx_result = (
         supabase.table("transactions")
         .select("id, total_amount, discount_amount, tax_amount")
-        .gte("sales_at", start)
-        .lte("sales_at", end)
+        .gte("opened_at", start)
+        .lte("opened_at", end)
         .neq("status", "voided")
         .execute()
     )

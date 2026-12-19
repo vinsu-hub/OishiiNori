@@ -77,12 +77,10 @@ interface SizeRow {
   price: string;
   scale_factor: string;
   sort_order: number;
-  /** Platters and boats only. */
-  total_pieces: string;
 }
 
 function newSizeRow(sortOrder: number): SizeRow {
-  return { localId: crypto.randomUUID(), size_label: '', price: '', scale_factor: '1', sort_order: sortOrder, total_pieces: '' };
+  return { localId: crypto.randomUUID(), size_label: '', price: '', scale_factor: '1', sort_order: sortOrder };
 }
 
 function sizeRowFromApi(s: ApiProductSize): SizeRow {
@@ -93,7 +91,6 @@ function sizeRowFromApi(s: ApiProductSize): SizeRow {
     price: String(s.price),
     scale_factor: String(s.scale_factor),
     sort_order: s.sort_order,
-    total_pieces: s.total_pieces != null ? String(s.total_pieces) : '',
   };
 }
 
@@ -354,11 +351,6 @@ export default function MenuEditing() {
       toast.error('Every size needs a label and a price of 0 or more');
       return;
     }
-    if (editing.is_bundle && sizeRows.some((r) => !Number.isInteger(Number(r.total_pieces)) || Number(r.total_pieces) <= 0)) {
-      toast.error('Every platter size needs its number of pieces, so the kitchen can log the rolls');
-      return;
-    }
-    const pieces = (r: SizeRow) => (editing.is_bundle ? { total_pieces: Number(r.total_pieces) } : {});
     setSavingSizes(true);
     try {
       const currentIds = new Set(sizeRows.filter((r) => r.id).map((r) => r.id as string));
@@ -369,7 +361,6 @@ export default function MenuEditing() {
           .filter((r) => !r.id)
           .map((r) =>
             createProductSize(editing.id, {
-              ...pieces(r),
               size_label: r.size_label.trim(),
               price: Number(r.price),
               scale_factor: Number(r.scale_factor) || 1,
@@ -380,7 +371,6 @@ export default function MenuEditing() {
           .filter((r) => r.id)
           .map((r) =>
             updateProductSize(r.id as string, {
-              ...pieces(r),
               size_label: r.size_label.trim(),
               price: Number(r.price),
               scale_factor: Number(r.scale_factor) || 1,
@@ -647,14 +637,13 @@ export default function MenuEditing() {
     rows: SizeRow[],
     onUpdate: (localId: string, patch: Partial<SizeRow>) => void,
     onAdd: () => void,
-    onRemove: (localId: string) => void,
-    isBundle = false
+    onRemove: (localId: string) => void
   ) {
     return (
       <div className="space-y-3">
         {rows.map((row) => (
           <div key={row.localId} className="grid grid-cols-12 gap-2 items-end">
-            <div className={`${isBundle ? 'col-span-4' : 'col-span-5'} space-y-1`}>
+            <div className="col-span-5 space-y-1">
               <Label className="text-xs">Size label</Label>
               <Input value={row.size_label} onChange={(e) => onUpdate(row.localId, { size_label: e.target.value })} placeholder="e.g. Regular" />
             </div>
@@ -662,13 +651,7 @@ export default function MenuEditing() {
               <Label className="text-xs">Price</Label>
               <Input type="number" min={0} step="0.01" value={row.price} onChange={(e) => onUpdate(row.localId, { price: e.target.value })} />
             </div>
-            {isBundle && (
-              <div className="col-span-2 space-y-1">
-                <Label className="text-xs">Pieces</Label>
-                <Input type="number" min={1} step="1" value={row.total_pieces} onChange={(e) => onUpdate(row.localId, { total_pieces: e.target.value })} placeholder="32" />
-              </div>
-            )}
-            <div className={`${isBundle ? 'col-span-2' : 'col-span-3'} space-y-1`}>
+            <div className="col-span-3 space-y-1">
               <Label className="text-xs">Scale factor</Label>
               <Input type="number" min={0} step="0.01" value={row.scale_factor} onChange={(e) => onUpdate(row.localId, { scale_factor: e.target.value })} />
             </div>
@@ -837,7 +820,7 @@ export default function MenuEditing() {
               </TabsContent>
 
               <TabsContent value="sizes" className="space-y-3 pt-4">
-                {renderSizeRowsEditor(sizeRows, updateSizeRow, addSizeRow, removeSizeRow, editing.is_bundle)}
+                {renderSizeRowsEditor(sizeRows, updateSizeRow, addSizeRow, removeSizeRow)}
                 <Button disabled={savingSizes} onClick={handleSaveSizes} className="gap-2">
                   {savingSizes ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
                   Save sizes &amp; prices

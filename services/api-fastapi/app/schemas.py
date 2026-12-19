@@ -203,8 +203,6 @@ class ProductSizeCreate(BaseModel):
     price: float = Field(ge=0)
     scale_factor: float = 1.0
     sort_order: int = 0
-    # Platters and boats only: pieces the kitchen logs per order.
-    total_pieces: int | None = Field(default=None, gt=0)
 
 
 class ProductSizeUpdate(BaseModel):
@@ -212,7 +210,6 @@ class ProductSizeUpdate(BaseModel):
     price: float | None = Field(default=None, ge=0)
     scale_factor: float | None = None
     sort_order: int | None = None
-    total_pieces: int | None = Field(default=None, gt=0)
 
 
 class ProductCreate(BaseModel):
@@ -776,12 +773,6 @@ class OrderLookupOut(BaseModel):
 
 class RejectDigitalOrderRequest(BaseModel):
     reason: str | None = None
-
-
-class BoatDepositCollectRequest(BaseModel):
-    method: Literal["Cash", "GCash", "Maya", "Bank transfer", "Card", "Other"]
-    # The PH day it was received, when that wasn't today.
-    received_on: date | None = None
 
 
 class BoatDepositReturnRequest(BaseModel):

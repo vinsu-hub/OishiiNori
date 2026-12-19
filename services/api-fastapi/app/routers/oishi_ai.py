@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.attendance_utils import hr_table
 from app.auth import CurrentUser, get_current_user, require_role_or_grant
 from app.deps import get_supabase
-from app.ph_time import ph_day_bounds_utc, today_ph
+from app.ph_time import ph_day_bounds_utc
 from app.routers.analytics import get_sales_trend, get_top_products
 from app.routers.dashboard_summary import get_dashboard_summary
 from app.routers.hr import _compute_payroll_summary
@@ -267,9 +267,7 @@ def _revenue_bucket(supabase, since: date | None) -> dict:
     query = supabase.table("transactions").select("total_amount, is_owner_request").neq("status", "voided")
     if since is not None:
         start, _ = ph_day_bounds_utc(since)
-        query = query.gte("sales_at", start)
-    # sales_at (0091) of an advance order is its pickup day: not a sale yet.
-    query = query.lte("sales_at", ph_day_bounds_utc(today_ph())[1])
+        query = query.gte("opened_at", start)
     result = query.execute()
     rows = [r for r in result.data if not r.get("is_owner_request")]
     return {"revenue": round(sum(float(r["total_amount"]) for r in rows), 2), "order_count": len(rows)}

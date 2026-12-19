@@ -2,10 +2,6 @@ import { useEffect, useState } from 'react';
 import { fetchOrderHistory, type OrderHistoryEntry } from '@/lib/api';
 import { formatCurrency, formatTimestamp12h } from '@/lib/utils';
 
-const phDateTime = new Intl.DateTimeFormat('en-PH', {
-  month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Manila',
-});
-
 // The delivery fee goes to the dedicated rider, so it's kept out of Due and
 // Recorded paid. Paid in cash, the rider keeps it from the customer; paid any
 // other way (GCash, card, online wallet), the restaurant owes it to the rider
@@ -23,9 +19,9 @@ function feeTag(order: OrderHistoryEntry): 'pending' | 'rider' | 'deductible' {
   return order.payment_method === 'cash' ? 'rider' : 'deductible';
 }
 
-/** Calendar-date (an advance order's pickup date) order detail alongside the immutable shift cash snapshot. */
+/** Calendar-date order detail alongside the immutable shift cash snapshot. */
 export function DailyOrderAudit({ date }: { date: string }) {
-  const [allOrders, setOrders] = useState<OrderHistoryEntry[] | null>(null);
+  const [orders, setOrders] = useState<OrderHistoryEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -38,13 +34,9 @@ export function DailyOrderAudit({ date }: { date: string }) {
     return () => { active = false; };
   }, [date]);
 
-  // A declined online order was never a sale: listed apart, in no total.
-  const orders = allOrders?.filter((order) => order.status !== 'rejected') ?? null;
-  const declined = allOrders?.filter((order) => order.status === 'rejected') ?? [];
-
   return <section className="border-t pt-4">
-    <h3 className="mb-1 text-sm font-bold">Orders for {date}</h3>
-    <p className="mb-3 text-xs text-muted-foreground">Includes pending and unpaid orders. An advance order is listed on its pickup or delivery day, not the day it was punched. The cash drawer above counts payments collected during the shift, so these totals are for checking individual orders.</p>
+    <h3 className="mb-1 text-sm font-bold">Every order placed on {date}</h3>
+    <p className="mb-3 text-xs text-muted-foreground">Includes pending and unpaid orders. The cash drawer above counts payments collected during the shift, so these calendar-date totals are for checking individual orders.</p>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!error && !orders && <p className="text-sm text-muted-foreground">Loading orders…</p>}
     {orders && <>
@@ -58,7 +50,7 @@ export function DailyOrderAudit({ date }: { date: string }) {
         <table className="w-full min-w-[880px] text-left text-xs">
           <thead className="bg-muted/60">
             <tr className="border-b">
-              <th className="px-2 py-2">Order / time</th>
+              <th className="px-2 py-2">Order / placed</th>
               <th className="px-2 py-2">Type</th>
               <th className="px-2 py-2">Payment</th>
               <th className="px-2 py-2">Status</th>
@@ -72,8 +64,7 @@ export function DailyOrderAudit({ date }: { date: string }) {
             {orders.map((order) => <tr key={order.id} className="border-b align-top last:border-0">
               <td className="px-2 py-2">
                 <details>
-                  <summary className="cursor-pointer font-semibold">#{order.order_number ?? '—'} · {formatTimestamp12h(order.sales_at)}</summary>
-                  {order.scheduled_for && <p className="mt-0.5 text-[11px] text-muted-foreground">Placed {phDateTime.format(new Date(order.placed_at))} · for {phDateTime.format(new Date(order.scheduled_for))}</p>}
+                  <summary className="cursor-pointer font-semibold">#{order.order_number ?? '—'} · {formatTimestamp12h(order.placed_at)}</summary>
                   <div className="mt-2 min-w-60 space-y-1 font-normal text-muted-foreground">
                     {order.cashier_name && <p>Cashier: {order.cashier_name}</p>}
                     {order.customer_name && <p>Customer: {order.customer_name}</p>}
@@ -104,16 +95,6 @@ export function DailyOrderAudit({ date }: { date: string }) {
           </tbody>
         </table>
       </div>
-      {declined.length > 0 && <details className="mt-3 rounded-md border px-3 py-2 text-xs">
-        <summary className="cursor-pointer font-semibold">Declined orders (not sales) · {declined.length}</summary>
-        <ul className="mt-2 space-y-2">
-          {declined.map((order) => <li key={order.id} className="text-muted-foreground">
-            <p className="font-medium text-foreground">#{order.order_number ?? '—'} · placed {phDateTime.format(new Date(order.placed_at))}{order.scheduled_for ? ` · wanted for ${phDateTime.format(new Date(order.scheduled_for))}` : ''}{order.customer_name ? ` · ${order.customer_name}` : ''}</p>
-            <p>{order.lines.map((line) => `${line.quantity} × ${line.name}`).join(', ')} · {formatCurrency(order.total_due)}</p>
-            {order.rejected_reason && <p>Reason: {order.rejected_reason}</p>}
-          </li>)}
-        </ul>
-      </details>}
     </>}
   </section>;
 }
