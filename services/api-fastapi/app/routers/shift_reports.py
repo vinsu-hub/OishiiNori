@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from app.auth import CurrentUser, get_current_user
 from app.deps import get_supabase
 from app.routers.sales_insights import _page_rows, ID_BATCH_SIZE
+from app.split_payment import cash_share, split_payment_supported_check
 
 router = APIRouter(tags=["shift-reports"])
 
@@ -48,16 +49,22 @@ def record_movement(body: MovementIn, user: CurrentUser = Depends(get_current_us
     if body.kind == "cash_refund":
         if not body.transaction_id:
             raise HTTPException(status_code=400, detail="Choose a voided paid order")
-        tx = (db.table("transactions").select("id,status,payment_status,total_amount")
+        split = ",cash_part" if split_payment_supported_check(db) else ""
+        tx = (db.table("transactions").select("id,status,payment_status,total_amount" + split)
               .eq("id", body.transaction_id).maybe_single().execute().data)
         if not tx or tx["status"] != "voided" or tx["payment_status"] != "paid":
             raise HTTPException(status_code=409, detail="Refund payout requires a voided paid order")
         approved = (db.table("refunds").select("id").eq("transaction_id", body.transaction_id)
                     .eq("status", "approved").limit(1).execute().data)
         # A queued order may be voided directly; later orders require approval.
-        if not approved and money(tx["total_amount"]) != money(body.amount):
+        # A split order may get back only its cash part from the drawer, with
+        # the online part returned online.
+        allowed = {money(tx["total_amount"])}
+        if tx.get("cash_part"):
+            allowed.add(min(money(tx["cash_part"]), money(tx["total_amount"])))
+        if not approved and money(body.amount) not in allowed:
             raise HTTPException(status_code=400, detail="Enter the full refund amount")
-        if money(tx["total_amount"]) != money(body.amount):
+        if money(body.amount) not in allowed:
             raise HTTPException(status_code=400, detail="Only full cash refunds are supported")
     elif body.transaction_id:
         raise HTTPException(status_code=400, detail="Transaction is only used for cash refunds")
@@ -76,7 +83,8 @@ def record_movement(body: MovementIn, user: CurrentUser = Depends(get_current_us
 
 def _sales(db, start: str, end: str) -> list[dict]:
     fields = ("id,opened_at,paid_at,total_amount,discount_amount,tax_amount,"
-              "payment_method,card_type,order_source,payment_status,status")
+              "payment_method,card_type,order_source,payment_status,status"
+              + (",cash_part" if split_payment_supported_check(db) else ""))
     # Immediate payments have paid_at=NULL in the existing POS schema. COD
     # settlements carry paid_at and belong to the shift that collected them.
     immediate = _page_rows(db.table("transactions").select(fields)
@@ -179,7 +187,12 @@ def build_shift_report(db, shift: dict, closed_at: datetime, counted_cash: float
         # POS deliveries store their fee separately; digital orders already
         # include it in transactions.total_amount.
         received = money(sale["total_amount"]) + (Decimal("0") if linked else delivery.get(sale["id"], Decimal("0")))
-        payments[method] = payments.get(method, Decimal("0")) + received
+        # Split payment: the cash goes in the drawer, the rest under its method.
+        cash = received if method == "Cash" else cash_share(sale, received)
+        if cash or method == "Cash":
+            payments["Cash"] = payments.get("Cash", Decimal("0")) + cash
+        if method != "Cash":
+            payments[method] = payments.get(method, Decimal("0")) + received - cash
         if sale.get("status") == "voided":
             voided_total += received
             voided_ids.add(sale["id"])
@@ -194,10 +207,10 @@ def build_shift_report(db, shift: dict, closed_at: datetime, counted_cash: float
         fee = delivery.get(sale["id"], Decimal("0"))
         if not linked:
             pos_delivery_fees += fee
-        if method == "Cash":
-            rider_fees_cash += fee
-        else:
-            rider_fees_deductible += fee
+        # The rider keeps the fee from the cash collected, as far as it goes.
+        fee_from_cash = min(fee, cash)
+        rider_fees_cash += fee_from_cash
+        rider_fees_deductible += fee - fee_from_cash
         gross += received + money(sale["discount_amount"])
         discounts += money(sale["discount_amount"])
         taxes += money(sale["tax_amount"])

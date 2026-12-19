@@ -90,7 +90,8 @@ class PaymentTests(OverrideCase):
         with patch.object(dm, "fetch_open_shift", return_value=shift), patch.object(dm, "settle_payment") as settle:
             self.assertEqual(self._change().status_code, 200)
         settle.assert_not_called()
-        self.assertIn({"payment_method": "gcash", "card_type": None}, _updates(self.db))
+        # cash_part: a corrected payment is no longer a split (0092).
+        self.assertIn({"payment_method": "gcash", "card_type": None, "cash_part": None}, _updates(self.db))
 
     def test_paid_order_in_closed_shift_is_refused(self):
         self._order(tx={**TX, "payment_status": "paid", "paid_at": (NOW - timedelta(days=1)).isoformat()})

@@ -73,6 +73,7 @@ import {
   posTableStatus,
   type ApiTransaction,
 } from '@/lib/api';
+import { EMPTY_SPLIT, SplitPaymentFields, splitBody, splitProblem, type SplitPayment } from '@/components/pos/SplitPayment';
 import { getTabletRole } from '@/lib/printerPrefs';
 import { phLocalToIso, phInputTime } from '@/lib/advanceOrders';
 import { formatCurrency, formatTime12h, formatTimestamp12h } from '@/lib/utils';
@@ -135,6 +136,7 @@ interface PosDraft {
   paymentMethod: TransactionPaymentMethod | null;
   cardType: TransactionCardType | null;
   cashReceived: string;
+  splitPayment?: SplitPayment | null;
   payOnDelivery: boolean;
   deliveryCustomerName: string;
   deliveryCustomerPhone: string;
@@ -383,6 +385,8 @@ export default function POSTerminal() {
   const [paymentMethod, setPaymentMethod] = useState<TransactionPaymentMethod | null>(null);
   const [cardType, setCardType] = useState<TransactionCardType | null>(null);
   const [cashReceived, setCashReceived] = useState('');
+  // Part cash, part online/card. Set instead of paymentMethod.
+  const [splitPayment, setSplitPayment] = useState<SplitPayment | null>(null);
   // Delivery orders only: the rider collects the cash (Facebook/phone orders).
   const [payOnDelivery, setPayOnDelivery] = useState(false);
   const [advanceOpen, setAdvanceOpen] = useState(false);
@@ -440,6 +444,7 @@ export default function POSTerminal() {
           setPaymentMethod(d.orderSource === 'grab' ? 'grab' : d.paymentMethod === 'grab' ? null : d.paymentMethod ?? null);
           setCardType(d.cardType ?? null);
           setCashReceived(d.cashReceived ?? '');
+          setSplitPayment(d.orderSource === 'grab' ? null : d.splitPayment ?? null);
           setPayOnDelivery(d.orderSource === 'grab' ? false : !!d.payOnDelivery);
           setDeliveryCustomerName(d.deliveryCustomerName ?? '');
           setDeliveryCustomerPhone(d.deliveryCustomerPhone ?? '');
@@ -818,6 +823,8 @@ export default function POSTerminal() {
     ? cart.reduce((sum, l) => sum + (l.size.deposit_amount || 0) * l.quantity, 0)
     : 0;
   const cashTotal = Math.round((previewTotal + (orderType === 'delivery' ? selectedDeliveryFee ?? 0 : 0) + boatDeposit) * 100) / 100;
+  const splitTotal = Math.round((cashTotal - boatDeposit) * 100) / 100;
+  const splitIssue = splitPayment ? splitProblem(splitPayment, splitTotal) : null;
   const cashReceivedIsSufficient = Number.isFinite(cashReceivedAmount) && cashReceivedAmount >= cashTotal;
 
   // Tablet lock: the kitchen tablet (Printer Setup) and kitchen accounts
@@ -839,7 +846,8 @@ export default function POSTerminal() {
     }
     const codSale = orderType === 'delivery' && payOnDelivery;
     if (!codSale) {
-      if (!paymentMethod) b.push('Select a payment method');
+      if (splitIssue) b.push(splitIssue);
+      if (!paymentMethod && !splitPayment) b.push('Select a payment method');
       if (paymentMethod === 'card' && !cardType) b.push('Select debit or credit');
       if (paymentMethod === 'cash' && !cashReceivedIsSufficient) b.push('Enter the cash received');
     }
@@ -857,11 +865,13 @@ export default function POSTerminal() {
     paymentMethod,
     cardType,
     cashReceivedIsSufficient,
+    splitPayment,
+    splitIssue,
     payOnDelivery,
     kitchenLocked,
   ]);
   const advanceChargeBlockers = advancePayAtPickup && orderType === 'takeout'
-    ? chargeBlockers.filter((blocker) => !['Select a payment method', 'Select debit or credit', 'Enter the cash received'].includes(blocker))
+    ? chargeBlockers.filter((blocker) => blocker !== splitIssue && !['Select a payment method', 'Select debit or credit', 'Enter the cash received'].includes(blocker))
     : chargeBlockers;
 
   useEffect(() => {
@@ -876,6 +886,7 @@ export default function POSTerminal() {
       paymentMethod,
       cardType,
       cashReceived,
+      splitPayment,
       payOnDelivery,
       deliveryCustomerName,
       deliveryCustomerPhone,
@@ -901,6 +912,7 @@ export default function POSTerminal() {
     paymentMethod,
     cardType,
     cashReceived,
+    splitPayment,
     payOnDelivery,
     deliveryCustomerName,
     deliveryCustomerPhone,
@@ -1187,6 +1199,7 @@ export default function POSTerminal() {
         idempotency_key: chargeAttempt.current.key,
         confirm_duplicate: confirmDuplicate || undefined,
         card_type: payAtPickup ? null : cardType ?? undefined,
+        ...(splitPayment && !codSale && !payAtPickup ? splitBody(splitPayment) : {}),
         force_vat_exempt: vatOverride === 'non_vat',
         reservation_override_id: overrideId ?? undefined,
         reservation_id: orderType === 'dine_in' ? reservationId ?? undefined : undefined,
@@ -1224,6 +1237,7 @@ export default function POSTerminal() {
         totalAmount: transaction.total_amount + deliveryFee,
         boatDeposit: saleBoatDeposit,
         paymentMethod: transaction.payment_method,
+        cashPart: transaction.cash_part,
         payOnDelivery: codSale,
         payOnPickup: payAtPickup,
         scheduledFor: transaction.scheduled_for,
@@ -1271,6 +1285,7 @@ export default function POSTerminal() {
       setPaymentMethod(null);
       setCardType(null);
       setCashReceived('');
+      setSplitPayment(null);
       setDeliveryCustomerName('');
       setDeliveryCustomerPhone('');
       setDeliveryAddress('');
@@ -1302,6 +1317,7 @@ export default function POSTerminal() {
         setPaymentMethod(null);
         setCardType(null);
         setCashReceived('');
+        setSplitPayment(null);
       } else {
         toast.error(e instanceof Error ? e.message : 'Failed to create transaction');
         // A failed charge invalidates whatever was staged for Owner's Request --
@@ -2046,8 +2062,8 @@ export default function POSTerminal() {
                 Payment Method <span className="text-destructive">*</span>
               </Label>
               <div
-                className={`grid grid-cols-3 sm:grid-cols-5 gap-2 mt-1 ${
-                  cart.length > 0 && !paymentMethod ? 'rounded ring-1 ring-destructive/50 p-1' : ''
+                className={`grid grid-cols-3 gap-2 mt-1 ${
+                  cart.length > 0 && !paymentMethod && !splitPayment ? 'rounded ring-1 ring-destructive/50 p-1' : ''
                 }`}
               >
                 {(['cash', 'gcash', 'card', 'bdo', 'maya'] as const).map((m) => (
@@ -2055,6 +2071,7 @@ export default function POSTerminal() {
                     key={m}
                     type="button"
                     onClick={() => {
+                      setSplitPayment(null);
                       if (paymentMethod === m) {
                         setPaymentMethod(null);
                         setCardType(null);
@@ -2082,11 +2099,31 @@ export default function POSTerminal() {
                     )}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  aria-pressed={!!splitPayment}
+                  onClick={() => {
+                    setSplitPayment(splitPayment ? null : EMPTY_SPLIT);
+                    setPaymentMethod(null);
+                    setCardType(null);
+                    setCashReceived('');
+                  }}
+                  className={`text-sm py-3 rounded border ${
+                    splitPayment ? 'bg-primary text-primary-foreground border-transparent' : 'bg-card text-muted-foreground border-border'
+                  }`}
+                >
+                  Split
+                  <span className="block text-[10px] font-normal opacity-90">Cash + online</span>
+                </button>
               </div>
-              {cart.length > 0 && !paymentMethod && (
+              {cart.length > 0 && !paymentMethod && !splitPayment && (
                 <p className="mt-1 text-xs text-destructive">Required before charging.</p>
               )}
             </div>
+            )}
+
+            {splitPayment && orderSource !== 'grab' && !(orderType === 'delivery' && payOnDelivery) && (
+              <SplitPaymentFields value={splitPayment} onChange={setSplitPayment} total={splitTotal} deposit={boatDeposit} />
             )}
 
             {paymentMethod === 'cash' && !(orderType === 'delivery' && payOnDelivery) && (
@@ -2168,6 +2205,7 @@ export default function POSTerminal() {
                 <Button key={source} type="button" size="sm" variant={orderSource === source ? 'default' : 'outline'} className="h-8" onClick={() => {
                   setOrderSource(source);
                   setPaymentMethod(source === 'grab' ? 'grab' : null);
+                  setSplitPayment(null);
                   setCardType(null);
                   setCashReceived('');
                   setPayOnDelivery(false);
@@ -2521,6 +2559,7 @@ export default function POSTerminal() {
                 onClick={() => {
                   setCardType(t);
                   setPaymentMethod('card');
+                  setSplitPayment(null);
                   setCardTypePromptOpen(false);
                 }}
               >

@@ -22,6 +22,7 @@ from app.auth import CurrentUser, get_current_user, require_role_or_grant
 from app.deps import get_supabase
 from app.routers.transactions import _fetch_transaction_with_items, void_transaction_core
 from app.schemas import RefundApproveRequest, RefundCreateRequest, RefundOut
+from app.split_payment import split_payment_supported_check
 
 router = APIRouter(tags=["refunds"])
 
@@ -36,7 +37,8 @@ def _decorate(supabase, rows: list[dict]) -> list[dict]:
     tx_ids = list({r["transaction_id"] for r in rows})
     tx_result = (
         supabase.table("transactions")
-        .select("id, order_number, total_amount, kitchen_status, opened_at, order_type, payment_method, payment_status")
+        .select("id, order_number, total_amount, kitchen_status, opened_at, order_type, payment_method, payment_status"
+                + (", cash_part" if split_payment_supported_check(supabase) else ""))
         .in_("id", tx_ids)
         .execute()
     )
@@ -59,7 +61,7 @@ def _decorate(supabase, rows: list[dict]) -> list[dict]:
     for r in rows:
         tx = tx_by_id.get(r["transaction_id"]) or {}
         for field in ("order_number", "total_amount", "kitchen_status", "opened_at", "order_type",
-                      "payment_method", "payment_status"):
+                      "payment_method", "payment_status", "cash_part"):
             r[field] = tx.get(field)
         r["items"] = items.get(r["transaction_id"], [])
     return rows

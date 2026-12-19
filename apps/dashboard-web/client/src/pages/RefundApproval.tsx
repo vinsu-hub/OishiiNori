@@ -49,7 +49,7 @@ export default function RefundApproval() {
     setActingId(id);
     try {
       await approveRefund(id, restoreStock);
-      const paidCash = approveTarget.payment_status === 'paid' && approveTarget.payment_method === 'cash';
+      const paidCash = approveTarget.payment_status === 'paid' && (approveTarget.payment_method === 'cash' || !!approveTarget.cash_part);
       toast.success(
         `Refund approved -- order voided${restoreStock ? ' and stock returned' : ''}.` +
           (paidCash ? ' Pay the customer, then record it in Shift Reports → Cash refund.' : ''),
@@ -119,7 +119,7 @@ export default function RefundApproval() {
                         {r.kitchen_status && <Badge variant="outline">{r.kitchen_status}</Badge>}
                         {r.payment_method && (
                           <span className="text-xs text-muted-foreground font-normal">
-                            {r.payment_method}
+                            {r.cash_part ? `cash + ${r.payment_method}` : r.payment_method}
                             {r.payment_status === 'unpaid' ? ' · unpaid' : ''}
                           </span>
                         )}
@@ -186,7 +186,7 @@ export default function RefundApproval() {
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
             The order will be voided{approveTarget?.total_amount != null && ` (${formatCurrency(approveTarget.total_amount)})`}.
-            {approveTarget?.payment_status === 'paid' && approveTarget.payment_method === 'cash' &&
+            {approveTarget?.payment_status === 'paid' && (approveTarget.payment_method === 'cash' || !!approveTarget.cash_part) &&
               ' If you hand back cash, record it in Shift Reports → Cash refund.'}
           </p>
           <label className="flex items-start gap-3 rounded-md border p-3 cursor-pointer">

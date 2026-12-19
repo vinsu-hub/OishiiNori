@@ -62,6 +62,8 @@ export interface ReceiptData {
   deliveryFee: number;
   totalAmount: number;
   paymentMethod: string | null;
+  /** Split payment: the cash; the rest was paid by paymentMethod. */
+  cashPart?: number | null;
   delivery: {
     customerName: string;
     phone: string;
@@ -115,6 +117,9 @@ function paymentLabel(method: string): string {
     .toLowerCase()
     .replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
+function onlinePart(r: ReceiptData): number {
+  return Math.max(0, Math.round((r.totalAmount + (r.boatDeposit ?? 0) - (r.cashPart ?? 0)) * 100) / 100);
+}
 function timestamp(iso: string): string {
   return new Intl.DateTimeFormat('en-PH', {
     dateStyle: 'medium',
@@ -161,7 +166,7 @@ export function receiptHtml(r: ReceiptData): string {
     <hr/><section class="items">${items}${row('Items:', String(r.itemCount))}</section><hr/>
     <section class="totals">${row('Subtotal', formatCurrency(r.subtotal))}${r.discountAmount > 0 ? row(`Discount (${r.discountLabel || 'Discount'})`, `-${formatCurrency(r.discountAmount)}`) : ''}${r.deliveryFee > 0 ? row('Delivery fee', formatCurrency(r.deliveryFee)) : ''}${row('TOTAL', formatCurrency(r.totalAmount), true)}${r.boatDeposit ? row('Refundable boat deposit', formatCurrency(r.boatDeposit)) + row('AMOUNT DUE', formatCurrency(r.totalAmount + r.boatDeposit), true) : ''}</section>
     ${r.taxAmount > 0 || r.vatExempt ? `<section class="vat small">${r.vatExempt ? row('VAT-exempt sales', formatCurrency(r.totalAmount - r.deliveryFee)) : row('VATable sales', formatCurrency(vatSales))}${!r.vatExempt && r.taxAmount > 0 ? row('VAT 12%', formatCurrency(r.taxAmount)) : ''}</section>` : ''}
-    ${r.payOnDelivery || r.payOnPickup ? `<hr/><section class="payment"><div class="c b">PAY ON ${r.payOnPickup ? 'PICKUP' : 'DELIVERY'}</div>${row(r.payOnPickup ? 'Due at pickup' : 'Rider collects', formatCurrency(r.totalAmount + (r.boatDeposit ?? 0)), true)}</section>` : r.paymentMethod ? `<hr/><section class="payment">${row('Paid via', paymentLabel(r.paymentMethod))}${r.cashTendered != null ? row('Cash tendered', formatCurrency(r.cashTendered)) : ''}${r.cashTendered != null ? row('Change', formatCurrency(r.changeDue ?? 0)) : ''}</section>` : ''}
+    ${r.payOnDelivery || r.payOnPickup ? `<hr/><section class="payment"><div class="c b">PAY ON ${r.payOnPickup ? 'PICKUP' : 'DELIVERY'}</div>${row(r.payOnPickup ? 'Due at pickup' : 'Rider collects', formatCurrency(r.totalAmount + (r.boatDeposit ?? 0)), true)}</section>` : r.paymentMethod ? `<hr/><section class="payment">${r.cashPart ? row('Paid in cash', formatCurrency(r.cashPart)) + row(`Paid by ${paymentLabel(r.paymentMethod)}`, formatCurrency(onlinePart(r))) : row('Paid via', paymentLabel(r.paymentMethod))}${r.cashTendered != null ? row('Cash tendered', formatCurrency(r.cashTendered)) : ''}${r.cashTendered != null ? row('Change', formatCurrency(r.changeDue ?? 0)) : ''}</section>` : ''}
     ${r.delivery ? `<hr/><section class="delivery small"><div class="b">Deliver to:</div>${htmlText('delivery-line', r.delivery.customerName)}${htmlText('delivery-line', r.delivery.phone)}${htmlText('delivery-line', deliveryAddress(r.delivery))}</section>` : ''}
     <hr/><footer class="c small"><div class="b legal">THIS IS NOT AN OFFICIAL RECEIPT</div><div>Keep this slip until your order is served.</div></footer>
   </div>`;
@@ -289,7 +294,10 @@ export function receiptEscpos(
     p.bold(false);
   } else if (r.paymentMethod) {
     p.line(divider);
-    rows('Paid via', paymentLabel(r.paymentMethod));
+    if (r.cashPart) {
+      rows('Paid in cash', money(r.cashPart));
+      rows(`Paid by ${paymentLabel(r.paymentMethod)}`, money(onlinePart(r)));
+    } else rows('Paid via', paymentLabel(r.paymentMethod));
     if (r.cashTendered != null) {
       rows('Cash tendered', money(r.cashTendered));
       rows('Change', money(r.changeDue ?? 0));

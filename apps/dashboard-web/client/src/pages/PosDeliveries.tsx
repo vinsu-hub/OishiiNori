@@ -31,6 +31,7 @@ import { POLL_INTERVAL_MS, toIsoDatePH, todayIsoPH } from '@/lib/constants';
 import { formatCurrency, formatTimestamp12h } from '@/lib/utils';
 import { useVisiblePolling } from '@/hooks/useVisiblePolling';
 import { AdvanceOrdersSection } from '@/components/pos/AdvanceOrdersSection';
+import { EMPTY_SPLIT, SplitPaymentFields, paidByLabel, splitBody, splitProblem, type SplitPayment } from '@/components/pos/SplitPayment';
 import { EraseOrderDialog } from '@/components/shared/EraseOrderDialog';
 
 /** Where a pay-on-delivery order is right now, from the cashier's view. */
@@ -79,6 +80,7 @@ export default function PosDeliveries() {
   const [settleTarget, setSettleTarget] = useState<ApiTransaction | null>(null);
   const [settleMethod, setSettleMethod] = useState<TransactionPaymentMethod>('cash');
   const [settleCardType, setSettleCardType] = useState<TransactionCardType | null>(null);
+  const [split, setSplit] = useState<SplitPayment | null>(null);
   const [settling, setSettling] = useState(false);
   const [payoutInputs, setPayoutInputs] = useState<Record<string, string>>({});
   const [savingPayout, setSavingPayout] = useState<string | null>(null);
@@ -135,7 +137,8 @@ export default function PosDeliveries() {
     if (!settleTarget) return;
     setSettling(true);
     try {
-      await settleTransactionPayment(settleTarget.id, settleMethod, settleCardType);
+      const payment = split ? splitBody(split) : { payment_method: settleMethod, card_type: settleCardType, cash_part: null };
+      await settleTransactionPayment(settleTarget.id, payment.payment_method, payment.card_type, payment.cash_part);
       toast.success(
         `Order #${settleTarget.order_number ?? ''} payment recorded — ${formatCurrency(orderTotal(settleTarget))}.`
       );
@@ -262,6 +265,7 @@ export default function PosDeliveries() {
                         variant={st.tone === 'delivered' ? 'default' : 'outline'}
                         onClick={() => {
                           setSettleMethod('cash');
+                          setSplit(null);
                           setSettleTarget(t);
                         }}
                       >
@@ -304,7 +308,7 @@ export default function PosDeliveries() {
                   </div>
                   <Badge variant="outline" className="gap-1">
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Paid{t.payment_method ? ` · ${t.payment_method.toUpperCase()}` : ''}
+                    Paid{t.payment_method ? ` · ${paidByLabel(t.payment_method, t.cash_part, orderTotal(t))}` : ''}
                   </Badge>
                   <span className="font-semibold">{formatCurrency(orderTotal(t))}</span>
                 </div>
@@ -332,22 +336,31 @@ export default function PosDeliveries() {
                 <button
                   key={m}
                   type="button"
-                  onClick={() => { setSettleMethod(m); setSettleCardType(null); }}
+                  onClick={() => { setSettleMethod(m); setSettleCardType(null); setSplit(null); }}
                   className={`rounded border py-3 text-sm ${
-                    settleMethod === m ? 'border-transparent bg-primary text-primary-foreground' : 'bg-card'
+                    !split && settleMethod === m ? 'border-transparent bg-primary text-primary-foreground' : 'bg-card'
                   }`}
                 >
                   {m === 'cash' ? 'Cash from rider' : m === 'card' ? 'Card' : `Customer paid by ${m === 'gcash' ? 'GCash' : m === 'bdo' ? 'BDO' : 'Maya'}`}
                 </button>
               ))}
+              <button
+                type="button"
+                aria-pressed={!!split}
+                onClick={() => setSplit(EMPTY_SPLIT)}
+                className={`rounded border py-3 text-sm ${split ? 'border-transparent bg-primary text-primary-foreground' : 'bg-card'}`}
+              >
+                Split (cash + online)
+              </button>
             </div>
-            {settleMethod === 'card' && <div className="flex gap-2">{(['debit', 'credit'] as const).map((type) => <button key={type} type="button" onClick={() => setSettleCardType(type)} className={`flex-1 rounded border py-2 capitalize ${settleCardType === type ? 'bg-primary text-primary-foreground' : ''}`}>{type}</button>)}</div>}
+            {split && settleTarget && <SplitPaymentFields value={split} onChange={setSplit} total={orderTotal(settleTarget)} />}
+            {!split && settleMethod === 'card' && <div className="flex gap-2">{(['debit', 'credit'] as const).map((type) => <button key={type} type="button" onClick={() => setSettleCardType(type)} className={`flex-1 rounded border py-2 capitalize ${settleCardType === type ? 'bg-primary text-primary-foreground' : ''}`}>{type}</button>)}</div>}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setSettleTarget(null)}>
               Cancel
             </Button>
-            <Button onClick={confirmSettle} disabled={settling || (settleMethod === 'card' && !settleCardType)}>
+            <Button onClick={confirmSettle} disabled={settling || (split ? !settleTarget || !!splitProblem(split, orderTotal(settleTarget)) : settleMethod === 'card' && !settleCardType)}>
               {settling ? 'Saving…' : 'Confirm payment received'}
             </Button>
           </DialogFooter>

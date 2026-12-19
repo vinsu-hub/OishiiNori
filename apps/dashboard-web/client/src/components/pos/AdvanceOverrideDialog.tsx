@@ -21,6 +21,7 @@ import {
 } from '@/lib/api';
 import { phInputTime, phLocalToIso } from '@/lib/advanceOrders';
 import { formatCurrency } from '@/lib/utils';
+import { EMPTY_SPLIT, SplitPaymentFields, splitBody, splitProblem, type SplitPayment } from '@/components/pos/SplitPayment';
 
 type Step = 'menu' | 'complete' | 'time' | 'items' | 'customer' | 'void' | 'erase';
 
@@ -78,6 +79,7 @@ export function AdvanceOverrideDialog({
   const [busy, setBusy] = useState(false);
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [method, setMethod] = useState<TransactionPaymentMethod>('cash');
+  const [split, setSplit] = useState<SplitPayment | null>(null);
   const [cardType, setCardType] = useState<TransactionCardType | null>(null);
   const [time, setTime] = useState('');
   const [name, setName] = useState('');
@@ -95,6 +97,7 @@ export function AdvanceOverrideDialog({
     setKey(recalledKey());
     setReason('');
     setMethod('cash');
+    setSplit(null);
     setCardType(null);
     setTime(order.scheduled_for ? phInputTime(new Date(order.scheduled_for)) : '');
     setName((isDelivery ? order.delivery?.customer_name : order.pickup_customer_name) ?? '');
@@ -106,6 +109,8 @@ export function AdvanceOverrideDialog({
   }, [order, isDelivery]);
 
   if (!order) return null;
+  // An online order's total already includes its delivery fee.
+  const due = order.total_amount + (order.order_source === 'online' ? 0 : order.delivery?.delivery_fee ?? 0);
   const number = `#${order.order_number ?? order.id.slice(0, 8)}`;
   const auth = (): AdvanceOverrideAuth => ({ override_key: key.trim(), reason: reason.trim() });
   const ready = !!key.trim() && !!reason.trim() && hasKey !== false && !busy;
@@ -135,7 +140,7 @@ export function AdvanceOverrideDialog({
     }
     await run(async () => {
       if (step === 'complete') {
-        const done = await overrideCompleteAdvance(id, { ...auth(), ...(unpaid ? { payment_method: method, card_type: cardType } : {}) });
+        const done = await overrideCompleteAdvance(id, { ...auth(), ...(unpaid ? (split ? splitBody(split) : { payment_method: method, card_type: cardType }) : {}) });
         toast.success(`Order ${number} marked complete`);
         onUpdated(done, unpaid);
       } else if (step === 'time') {
@@ -166,7 +171,7 @@ export function AdvanceOverrideDialog({
   }
 
   const action = ACTIONS.find((a) => a.step === step);
-  const formValid = step === 'complete' ? !(unpaid && method === 'card' && !cardType)
+  const formValid = step === 'complete' ? !unpaid || (split ? !splitProblem(split, due) : !(method === 'card' && !cardType))
     : step === 'time' ? !!time
       : step === 'customer' ? !!name.trim() && phone.replace(/\D/g, '').length >= 7 && (!isDelivery || !!address.trim())
         : true;
@@ -209,16 +214,18 @@ export function AdvanceOverrideDialog({
                 <div className="space-y-2">
                   <p className="text-sm">
                     This order is <span className="font-semibold text-destructive">unpaid</span>. How was{' '}
-                    {formatCurrency(order.total_amount + (order.delivery?.delivery_fee ?? 0))} paid?
+                    {formatCurrency(due)} paid?
                   </p>
                   <div className="grid grid-cols-3 gap-2">
                     {METHODS.map((m) => (
-                      <Button key={m.value} type="button" variant={method === m.value ? 'default' : 'outline'} onClick={() => { setMethod(m.value); setCardType(null); }}>
+                      <Button key={m.value} type="button" variant={!split && method === m.value ? 'default' : 'outline'} onClick={() => { setMethod(m.value); setCardType(null); setSplit(null); }}>
                         {m.label}
                       </Button>
                     ))}
+                    <Button type="button" aria-pressed={!!split} variant={split ? 'default' : 'outline'} onClick={() => setSplit(EMPTY_SPLIT)}>Split</Button>
                   </div>
-                  {method === 'card' && (
+                  {split && <SplitPaymentFields value={split} onChange={setSplit} total={due} />}
+                  {!split && method === 'card' && (
                     <div className="flex gap-2">
                       {(['debit', 'credit'] as const).map((t) => (
                         <Button key={t} type="button" className="flex-1" variant={cardType === t ? 'default' : 'outline'} onClick={() => setCardType(t)}>

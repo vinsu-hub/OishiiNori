@@ -626,6 +626,8 @@ export interface CreateTransactionRequest {
   guest_count?: number | null;
   payment_method?: TransactionPaymentMethod | null;
   card_type?: TransactionCardType | null;
+  /** Split payment: the cash, when the rest was paid by payment_method. */
+  cash_part?: number | null;
   force_vat_exempt?: boolean;
   reservation_override_id?: string;
   reservation_id?: string;
@@ -713,6 +715,7 @@ export interface ApiTransaction {
   guest_count: number | null;
   payment_method: TransactionPaymentMethod | null;
   card_type: TransactionCardType | null;
+  cash_part?: number | null;
   force_vat_exempt: boolean;
   related_transaction_id: string | null;
   /** 'unpaid' = deferred pickup or delivery payment not yet collected. */
@@ -760,10 +763,10 @@ export function sendPosHangedOrderToKitchen(id: string): Promise<ApiTransaction>
 }
 
 /** Record payment, mark delivered, and close a sent hanged order. */
-export function completePosHangedOrder(id: string, paymentMethod: TransactionPaymentMethod, cardType?: TransactionCardType | null): Promise<ApiPosHangedOrder> {
+export function completePosHangedOrder(id: string, paymentMethod: TransactionPaymentMethod, cardType?: TransactionCardType | null, cashPart?: number | null): Promise<ApiPosHangedOrder> {
   return request(`/pos/hanged-orders/${id}/complete`, {
     method: 'POST',
-    body: JSON.stringify({ payment_method: paymentMethod, card_type: cardType ?? null }),
+    body: JSON.stringify({ payment_method: paymentMethod, card_type: cardType ?? null, cash_part: cashPart ?? null }),
   });
 }
 
@@ -898,7 +901,7 @@ export interface AdvanceOverrideAuth {
 }
 
 export function overrideCompleteAdvance(
-  id: string, body: AdvanceOverrideAuth & { payment_method?: TransactionPaymentMethod; card_type?: TransactionCardType | null },
+  id: string, body: AdvanceOverrideAuth & { payment_method?: TransactionPaymentMethod; card_type?: TransactionCardType | null; cash_part?: number | null },
 ): Promise<ApiTransaction> {
   return request(`/transactions/${id}/advance-override/complete`, { method: 'POST', body: JSON.stringify(body) });
 }
@@ -938,10 +941,10 @@ export function releaseTable(posTableNumber: number): Promise<{ released: number
 }
 
 /** Record payment for a deferred pickup or delivery order. */
-export function settleTransactionPayment(id: string, paymentMethod: TransactionPaymentMethod = 'cash', cardType?: TransactionCardType | null): Promise<ApiTransaction> {
+export function settleTransactionPayment(id: string, paymentMethod: TransactionPaymentMethod = 'cash', cardType?: TransactionCardType | null, cashPart?: number | null): Promise<ApiTransaction> {
   return request(`/transactions/${id}/settle-payment`, {
     method: 'POST',
-    body: JSON.stringify({ payment_method: paymentMethod, card_type: cardType ?? null }),
+    body: JSON.stringify({ payment_method: paymentMethod, card_type: cardType ?? null, cash_part: cashPart ?? null }),
   });
 }
 
@@ -1173,7 +1176,7 @@ export function fetchDigitalBoard(): Promise<ApiDigitalOrder[]> {
 /** Logs the payment if still unpaid (cash unless told otherwise), marks a delivery delivered, closes the ticket. */
 export function completeOnlineOrder(
   id: string,
-  paidWith?: { payment_method: string; reference: string | null },
+  paidWith?: { payment_method: string; reference: string | null; cash_part?: number | null },
 ): Promise<{ id: string; stage: 'completed' }> {
   return request(`/digital-orders/${id}/complete`, { method: 'POST', ...(paidWith ? { body: JSON.stringify(paidWith) } : {}) });
 }
@@ -2666,6 +2669,7 @@ export interface ApiRefund {
   opened_at: string | null;
   order_type: string | null;
   payment_method: string | null;
+  cash_part?: number | null;
   payment_status: string | null;
   items: string[];
 }

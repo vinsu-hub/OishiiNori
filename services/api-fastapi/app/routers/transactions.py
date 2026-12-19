@@ -23,6 +23,7 @@ from app.prep_chain import expand as expand_prep_chain
 from app.routers.reservations import _blocking_reservation, _now_ph, _table_by_pos_number
 from app.routers.sales_insights import _page_rows, ID_BATCH_SIZE
 from app.routers.stock_items import adjust_stock_items_for_product_unit, adjust_stock_items_for_transaction
+from app.split_payment import split_payment_supported_check
 from app.schemas import (
     BundleFulfillmentRequest,
     BundleFulfillmentResponse,
@@ -443,6 +444,26 @@ def _transaction_card_vat_supported_check(supabase) -> bool:
         except APIError:
             _transaction_card_vat_supported = False
     return _transaction_card_vat_supported
+
+
+def _validate_split(supabase, payment_method: str | None, cash_part: float | None,
+                    transaction: dict | None = None) -> None:
+    if cash_part is None:
+        return
+    if not split_payment_supported_check(supabase):
+        raise HTTPException(status_code=501, detail="Split payment needs database migration 0092")
+    if payment_method in (None, "cash", "grab"):
+        raise HTTPException(status_code=400, detail="A split payment needs an online method or card for the rest")
+    if transaction is not None and round(cash_part, 2) >= round(_amount_received(transaction), 2):
+        raise HTTPException(status_code=400, detail="The cash part must be less than the order total")
+
+
+def _amount_received(transaction: dict) -> float:
+    """What the customer pays, without any boat deposit. A POS delivery keeps
+    its fee outside total_amount; an online order's total includes it."""
+    delivery = transaction.get("delivery") or {}
+    fee = float(delivery.get("delivery_fee") or 0) if transaction.get("order_source") not in ("online", "qr") else 0.0
+    return float(transaction["total_amount"]) + fee
 
 
 def _deliveries_transaction_id_supported_check(supabase) -> bool:
@@ -992,6 +1013,7 @@ def _create_transaction_row(
     guest_count: int | None = None,
     payment_method: str | None = None,
     card_type: str | None = None,
+    cash_part: float | None = None,
     force_vat_exempt: bool = False,
     related_transaction_id: str | None = None,
     delivery: DeliveryCaptureIn | None = None,
@@ -1066,6 +1088,8 @@ def _create_transaction_row(
     if _transaction_card_vat_supported_check(supabase):
         insert_payload["card_type"] = card_type
         insert_payload["force_vat_exempt"] = force_vat_exempt
+    if cash_part is not None:
+        insert_payload["cash_part"] = round(cash_part, 2)
     if related_transaction_id:
         insert_payload["related_transaction_id"] = related_transaction_id
     if pay_on_delivery:
@@ -1279,6 +1303,9 @@ def create_transaction(body: CreateTransactionRequest, user: CurrentUser = Depen
         raise HTTPException(status_code=400, detail="Choose the payment method when payment is received")
     if body.payment_method == "card" and not body.card_type:
         raise HTTPException(status_code=400, detail="Select debit or credit")
+    if body.cash_part is not None and (body.pay_on_delivery or body.pay_on_pickup):
+        raise HTTPException(status_code=400, detail="Record the split when the payment is received")
+    _validate_split(supabase, body.payment_method, body.cash_part)
     scheduled_for = None
     if body.scheduled_for is not None:
         if body.order_type not in ("takeout", "delivery") or body.related_transaction_id:
@@ -1369,6 +1396,7 @@ def create_transaction(body: CreateTransactionRequest, user: CurrentUser = Depen
         guest_count=body.guest_count,
         payment_method=body.payment_method,
         card_type=body.card_type,
+        cash_part=body.cash_part,
         force_vat_exempt=body.force_vat_exempt,
         related_transaction_id=body.related_transaction_id,
         delivery=body.delivery,
@@ -1379,6 +1407,13 @@ def create_transaction(body: CreateTransactionRequest, user: CurrentUser = Depen
         pickup_customer_name=body.pickup_customer_name.strip() if body.pickup_customer_name else None,
         pickup_customer_phone=body.pickup_customer_phone.strip() if body.pickup_customer_phone else None,
     )
+
+    # The POS refuses a cash part covering the whole order. If the server's
+    # total still comes out that low, the sale really was all cash.
+    if body.cash_part is not None and round(body.cash_part, 2) >= round(_amount_received(result.model_dump()), 2):
+        supabase.table("transactions").update({"payment_method": "cash", "card_type": None, "cash_part": None}).eq(
+            "id", result.id).execute()
+        result.payment_method, result.card_type, result.cash_part = "cash", None, None
 
     if boat_deposits:
         _record_pos_boat_deposits(
@@ -1671,6 +1706,8 @@ def list_transactions(
         columns += ", kitchen_reprint_requested_at"
     if order_overrides_supported_check(supabase):
         columns += ", kitchen_change_note"
+    if split_payment_supported_check(supabase):
+        columns += ", cash_part"
     # Each filter is kept as a function so the one-request embedded read and
     # the general fallback below apply exactly the same ones.
     filters = []
@@ -1977,6 +2014,7 @@ class AdvanceOverrideRequest(BaseModel):
 class AdvanceOverrideCompleteRequest(AdvanceOverrideRequest):
     payment_method: TransactionPaymentMethod | None = None
     card_type: TransactionCardType | None = None
+    cash_part: float | None = Field(default=None, gt=0)
 
 
 class AdvanceOverrideScheduleRequest(AdvanceOverrideRequest):
@@ -2066,8 +2104,10 @@ def override_complete_advance(transaction_id: str, body: AdvanceOverrideComplete
             raise HTTPException(status_code=400, detail="Select debit or credit")
         if body.payment_method != "card" and body.card_type:
             raise HTTPException(status_code=400, detail="Card type requires card payment")
+        _validate_split(supabase, body.payment_method, body.cash_part, transaction)
         patch.update(payment_status="paid", paid_at=now_iso, paid_by=user.id,
-                     payment_method=body.payment_method, card_type=body.card_type)
+                     payment_method=body.payment_method, card_type=body.card_type,
+                     **({"cash_part": round(body.cash_part, 2)} if body.cash_part else {}))
     # The delivery is marked first and put back if the order can't be completed.
     delivered_id = None
     if transaction.get("order_type") == "delivery":
@@ -2265,6 +2305,7 @@ def settle_payment(transaction_id: str, body: SettlePaymentRequest, user: Curren
         raise HTTPException(status_code=400, detail="Select debit or credit")
     if body.payment_method != "card" and body.card_type:
         raise HTTPException(status_code=400, detail="Card type requires card payment")
+    _validate_split(supabase, body.payment_method, body.cash_part, transaction)
     settled = supabase.table("transactions").update(
         {
             "payment_status": "paid",
@@ -2272,6 +2313,7 @@ def settle_payment(transaction_id: str, body: SettlePaymentRequest, user: Curren
             "paid_by": user.id,
             "payment_method": body.payment_method,
             "card_type": body.card_type,
+            **({"cash_part": round(body.cash_part, 2)} if body.cash_part else {}),
         }
     ).eq("id", transaction_id).eq("payment_status", "unpaid").neq("status", "voided").execute()
     if not settled.data:

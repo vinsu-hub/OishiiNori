@@ -40,6 +40,7 @@ import {
   type ReceiptBusiness,
   type ReceiptData,
 } from '@/components/pos/Receipt';
+import { EMPTY_SPLIT, SplitPaymentFields, paidByLabel, splitProblem, type SplitPayment } from '@/components/pos/SplitPayment';
 import { EraseOrderDialog } from '@/components/shared/EraseOrderDialog';
 import { ChangePaymentDialog, EditOrderItemsDialog, ScheduleOrderDialog, describeOrderChange } from './OnlineOrderChangeDialogs';
 
@@ -54,6 +55,8 @@ const STAGES: { key: DigitalBoardStage; label: string }[] = [
 const KITCHEN_TABLET_QUIET_MS = 2 * 60 * 1000;
 
 type SizeIndex = Map<string, { product: ApiProduct; size: ApiProduct['sizes'][number] }>;
+
+const SPLIT = '__split__';
 
 function orderTotal(order: ApiDigitalOrder): number {
   return order.subtotal + (order.packaging_fee ?? 0) + (order.delivery?.delivery_fee ?? 0);
@@ -116,6 +119,7 @@ export function OnlineOrdersBoard({ onPendingCount }: { onPendingCount?: (count:
   const [reprintingId, setReprintingId] = useState<string | null>(null);
   const [paidWith, setPaidWith] = useState('cash');
   const [paidReference, setPaidReference] = useState('');
+  const [split, setSplit] = useState<SplitPayment>(EMPTY_SPLIT);
   const [onlineMethods, setOnlineMethods] = useState<string[]>([]);
   const [paymentTarget, setPaymentTarget] = useState<ApiDigitalOrder | null>(null);
   const [itemsTarget, setItemsTarget] = useState<ApiDigitalOrder | null>(null);
@@ -286,9 +290,12 @@ export function OnlineOrdersBoard({ onPendingCount }: { onPendingCount?: (count:
     setBusy(true);
     try {
       const byOther = needsCash(order) && paidWith !== 'cash';
-      await completeOnlineOrder(order.id, byOther ? { payment_method: paidWith, reference: paidReference.trim() || null } : undefined);
+      const isSplit = byOther && paidWith === SPLIT;
+      const method = isSplit ? split.method : paidWith;
+      const cashPart = isSplit ? Math.round(Number(split.cash) * 100) / 100 : null;
+      await completeOnlineOrder(order.id, byOther ? { payment_method: method, reference: paidReference.trim() || null, cash_part: cashPart } : undefined);
       toast.success(needsCash(order)
-        ? `${orderNumber(order)} — ${formatCurrency(orderTotal(order))} ${byOther ? paidWith : 'cash'} logged, order completed`
+        ? `${orderNumber(order)} — ${formatCurrency(orderTotal(order))} ${byOther ? paidByLabel(method, cashPart, orderTotal(order)) : 'cash'} logged, order completed`
         : `${orderNumber(order)} completed`);
       setCompleteTarget(null);
       setOrders((previous) => previous.map((row) => row.id === order.id ? { ...row, stage: 'completed', payment_status: 'paid' } : row));
@@ -413,7 +420,7 @@ export function OnlineOrdersBoard({ onPendingCount }: { onPendingCount?: (count:
                     <Button
                       className="w-full min-h-11 gap-2"
                       variant={order.stage === 'out_for_delivery' ? 'default' : 'outline'}
-                      onClick={() => { setCashReceived(''); setPaidWith('cash'); setPaidReference(''); setCompleteTarget(order); }}
+                      onClick={() => { setCashReceived(''); setPaidWith('cash'); setPaidReference(''); setSplit({ ...EMPTY_SPLIT, method: onlineMethods[0] ?? '' }); setCompleteTarget(order); }}
                     >
                       {needsCash(order)
                         ? <><Banknote className="h-4 w-4" aria-hidden /> Cash received &amp; complete</>
@@ -629,14 +636,18 @@ export function OnlineOrdersBoard({ onPendingCount }: { onPendingCount?: (count:
                   >
                     <option value="cash">Cash</option>
                     {onlineMethods.map((name) => <option key={name} value={name}>{name}</option>)}
+                    {onlineMethods.length > 0 && <option value={SPLIT}>Split (cash + online)</option>}
                   </select>
                 </div>
+              )}
+              {needsCash(completeTarget) && paidWith === SPLIT && (
+                <SplitPaymentFields value={split} onChange={setSplit} total={completeDue} methods={onlineMethods} />
               )}
               {needsCash(completeTarget) && paidWith !== 'cash' && (
                 <div className="space-y-1">
                   <label htmlFor="paid-reference" className="text-sm font-medium">Reference number (optional)</label>
                   <Input id="paid-reference" value={paidReference} maxLength={120} onChange={(e) => setPaidReference(e.target.value)} />
-                  <p className="text-xs text-muted-foreground">No cash goes in the drawer for this order. The drawer still pays the rider's delivery fee.</p>
+                  <p className="text-xs text-muted-foreground">{paidWith === SPLIT ? 'Only the cash part goes in the drawer.' : 'No cash goes in the drawer for this order.'} The drawer still pays the rider's delivery fee.</p>
                 </div>
               )}
               {needsCash(completeTarget) && paidWith === 'cash' && (
@@ -661,7 +672,7 @@ export function OnlineOrdersBoard({ onPendingCount }: { onPendingCount?: (count:
               )}
               <DialogFooter className="gap-2">
                 <Button variant="outline" onClick={() => setCompleteTarget(null)} disabled={busy}>Cancel</Button>
-                <Button onClick={() => complete(completeTarget)} disabled={busy || (changeDue !== null && changeDue < 0)}>
+                <Button onClick={() => complete(completeTarget)} disabled={busy || (changeDue !== null && changeDue < 0) || (needsCash(completeTarget) && paidWith === SPLIT && !!splitProblem(split, completeDue))}>
                   {busy ? 'Saving…' : needsCash(completeTarget) ? `Log ${formatCurrency(completeDue)} & complete` : 'Complete order'}
                 </Button>
               </DialogFooter>

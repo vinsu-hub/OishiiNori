@@ -66,6 +66,7 @@ from app.schemas import (
     SettlePaymentRequest,
     TransactionItemCreate,
 )
+from app.split_payment import split_payment_supported_check
 
 router = APIRouter(tags=["digital-menu"])
 logger = logging.getLogger(__name__)
@@ -799,9 +800,11 @@ def complete_digital_order(
         _require_overrides(supabase)
         full_order, full_tx = _order_for_override(supabase, order_id)
         _change_order_payment(supabase, full_order, full_tx, paid_with, f"Paid by {paid_with} when the order arrived",
-                              body.reference, user)
+                              body.reference, user, cash_part=body.cash_part)
         tx.data["payment_status"] = "paid"
     if tx.data.get("payment_status") == "unpaid":
+        if body and body.cash_part:
+            raise HTTPException(status_code=400, detail="A split payment needs an online method for the rest")
         try:
             settle_payment(tx_id, SettlePaymentRequest(payment_method="cash"), user)
         except HTTPException as exc:
@@ -1320,7 +1323,7 @@ def _online_method_name(supabase, requested: str) -> str:
 
 
 def _change_order_payment(supabase, order: dict, tx: dict | None, requested: str, reason: str,
-                          reference: str | None, user: CurrentUser) -> None:
+                          reference: str | None, user: CurrentUser, cash_part: float | None = None) -> None:
     name = _online_method_name(supabase, requested)
     previous = order["payment_method"]
     if name.lower() == previous.lower():
@@ -1336,7 +1339,10 @@ def _change_order_payment(supabase, order: dict, tx: dict | None, requested: str
         if not shift or counted_at < _parse_time(shift["opened_at"]):
             raise HTTPException(status_code=409, detail="That shift is closed, so this payment can't be changed")
         set_method(name)
-        supabase.table("transactions").update({"payment_method": _pos_method(name), "card_type": None}).eq("id", tx["id"]).execute()
+        supabase.table("transactions").update({
+            "payment_method": _pos_method(name), "card_type": None,
+            **({"cash_part": cash_part} if split_payment_supported_check(supabase) else {}),
+        }).eq("id", tx["id"]).execute()
 
     if tx is None:
         set_method(name)
@@ -1349,7 +1355,7 @@ def _change_order_payment(supabase, order: dict, tx: dict | None, requested: str
         # doesn't overwrite a provider name with its generic transaction value.
         set_method(name)
         try:
-            settle_payment(tx["id"], SettlePaymentRequest(payment_method=_pos_method(name)), user)
+            settle_payment(tx["id"], SettlePaymentRequest(payment_method=_pos_method(name), cash_part=cash_part), user)
         except HTTPException as exc:
             set_method(previous)
             if exc.status_code != 409:

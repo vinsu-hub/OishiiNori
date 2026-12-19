@@ -11,6 +11,7 @@ from tests.test_sales_insights import Query
 
 
 class ShiftQuery(Query):
+    def limit(self, *_): return self
     def gte(self, key, value):
         self.filters.append(lambda row: row.get(key) is not None and row[key] >= value)
         return self

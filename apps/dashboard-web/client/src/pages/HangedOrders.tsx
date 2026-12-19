@@ -12,6 +12,7 @@ import { POLL_INTERVAL_MS } from '@/lib/constants';
 import { formatCurrency, formatTimestamp12h } from '@/lib/utils';
 import { useVisiblePolling } from '@/hooks/useVisiblePolling';
 import { printReceipt, type ReceiptData } from '@/components/pos/Receipt';
+import { EMPTY_SPLIT, SplitPaymentFields, paidByLabel, splitBody, splitProblem, type SplitPayment } from '@/components/pos/SplitPayment';
 import { useAuth } from '@/contexts/AuthContext';
 
 /** Where a sent hanged order is right now, from the cashier's view. */
@@ -51,6 +52,7 @@ export default function HangedOrders() {
   const [completeMethod, setCompleteMethod] = useState<TransactionPaymentMethod>('cash');
   const [completeCardType, setCompleteCardType] = useState<TransactionCardType | null>(null);
   const [cashReceived, setCashReceived] = useState('');
+  const [split, setSplit] = useState<SplitPayment | null>(null);
   const [completing, setCompleting] = useState(false);
 
   useEffect(() => { fetchProducts(false).then(setProducts).catch(() => {}); }, []);
@@ -88,6 +90,7 @@ export default function HangedOrders() {
 
   function openComplete(order: ApiPosHangedOrder) {
     setCompleteMethod('cash');
+    setSplit(null);
     setCompleteCardType(null);
     setCashReceived('');
     setCompleteTarget(order);
@@ -98,8 +101,9 @@ export default function HangedOrders() {
     if (!completeTarget || !transaction) return;
     setCompleting(true);
     try {
-      await completePosHangedOrder(completeTarget.id, completeMethod, completeCardType);
-      toast.success(`Order #${transaction.order_number ?? ''} completed — ${formatCurrency(orderTotal(transaction))} received by ${PAYMENT_LABEL[completeMethod] ?? completeMethod}.`);
+      const payment = split ? splitBody(split) : { payment_method: completeMethod, card_type: completeCardType, cash_part: null };
+      await completePosHangedOrder(completeTarget.id, payment.payment_method, payment.card_type, payment.cash_part);
+      toast.success(`Order #${transaction.order_number ?? ''} completed — ${formatCurrency(orderTotal(transaction))} received by ${paidByLabel(payment.payment_method, payment.cash_part, orderTotal(transaction))}.`);
       setCompleteTarget(null);
       load();
     } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not complete the order'); }
@@ -178,7 +182,7 @@ export default function HangedOrders() {
             return <div key={order.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
               <span className="font-semibold">Order #{t.order_number ?? t.id.slice(0, 8)}</span>
               <span className="text-muted-foreground">{t.delivery?.customer_name ?? order.payload.delivery?.customer_name}</span>
-              <Badge variant="outline" className="gap-1"><CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true"/>Paid{t.payment_method ? ` · ${PAYMENT_LABEL[t.payment_method] ?? t.payment_method}` : ''}</Badge>
+              <Badge variant="outline" className="gap-1"><CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true"/>Paid{t.payment_method ? ` · ${paidByLabel(t.payment_method, t.cash_part, orderTotal(t))}` : ''}</Badge>
               <span className="font-semibold">{formatCurrency(orderTotal(t))}</span>
             </div>;
           })}</div>}
@@ -190,15 +194,16 @@ export default function HangedOrders() {
         <div className="space-y-3">
           <p className="rounded-md bg-muted px-4 py-3 text-center"><span className="block text-xs text-muted-foreground">Amount to collect</span><span className="text-3xl font-bold">{formatCurrency(completeTotal)}</span></p>
           {completeTx && completeTx.kitchen_status !== 'ready' && completeTx.kitchen_status !== 'completed' && <p className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">The kitchen hasn’t marked this order ready yet. Completing it removes it from the Kitchen Display.</p>}
-          <div className="grid grid-cols-2 gap-2">{(['cash', 'gcash', 'card', 'bdo', 'maya'] as const).map((m) => <button key={m} type="button" onClick={() => { setCompleteMethod(m); setCompleteCardType(null); }} className={`rounded border py-3 text-sm ${completeMethod === m ? 'border-transparent bg-primary text-primary-foreground' : 'bg-card'}`}>{PAYMENT_LABEL[m]}</button>)}</div>
-          {completeMethod === 'card' && <div className="flex gap-2">{(['debit', 'credit'] as const).map((type) => <button key={type} type="button" onClick={() => setCompleteCardType(type)} className={`flex-1 rounded border py-2 capitalize ${completeCardType === type ? 'bg-primary text-primary-foreground' : ''}`}>{type}</button>)}</div>}
-          {completeMethod === 'cash' && <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">{(['cash', 'gcash', 'card', 'bdo', 'maya'] as const).map((m) => <button key={m} type="button" onClick={() => { setCompleteMethod(m); setCompleteCardType(null); setSplit(null); }} className={`rounded border py-3 text-sm ${!split && completeMethod === m ? 'border-transparent bg-primary text-primary-foreground' : 'bg-card'}`}>{PAYMENT_LABEL[m]}</button>)}<button type="button" aria-pressed={!!split} onClick={() => setSplit(EMPTY_SPLIT)} className={`rounded border py-3 text-sm ${split ? 'border-transparent bg-primary text-primary-foreground' : 'bg-card'}`}>Split (cash + online)</button></div>
+          {split && <SplitPaymentFields value={split} onChange={setSplit} total={completeTotal} />}
+          {!split && completeMethod === 'card' && <div className="flex gap-2">{(['debit', 'credit'] as const).map((type) => <button key={type} type="button" onClick={() => setCompleteCardType(type)} className={`flex-1 rounded border py-2 capitalize ${completeCardType === type ? 'bg-primary text-primary-foreground' : ''}`}>{type}</button>)}</div>}
+          {!split && completeMethod === 'cash' && <div className="space-y-2">
             <label className="block space-y-1 text-sm">Amount received<Input type="number" min="0" step="0.01" inputMode="decimal" value={cashReceived} onChange={(e) => setCashReceived(e.target.value)} placeholder="₱"/></label>
             <div className="flex flex-wrap gap-2">{[{ label: 'Exact', value: completeTotal }, { label: '₱200', value: 200 }, { label: '₱500', value: 500 }, { label: '₱1,000', value: 1000 }].map((option) => <Button key={option.label} type="button" size="sm" variant="outline" onClick={() => setCashReceived(String(option.value))}>{option.label}</Button>)}</div>
             {cashReceived !== '' && <p className={`text-sm font-medium ${cashShort ? 'text-destructive' : ''}`}>{cashShort ? `Short by ${formatCurrency(completeTotal - (Number.isFinite(received) ? received : 0))}` : `Change: ${formatCurrency(received - completeTotal)}`}</p>}
           </div>}
         </div>
-        <DialogFooter><Button variant="outline" onClick={() => setCompleteTarget(null)}>Cancel</Button><Button onClick={() => void confirmComplete()} disabled={completing || (completeMethod === 'card' && !completeCardType) || (completeMethod === 'cash' && (cashReceived === '' || cashShort))}>{completing ? 'Saving…' : 'Complete & record payment'}</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" onClick={() => setCompleteTarget(null)}>Cancel</Button><Button onClick={() => void confirmComplete()} disabled={completing || (split ? !!splitProblem(split, completeTotal) : (completeMethod === 'card' && !completeCardType) || (completeMethod === 'cash' && (cashReceived === '' || cashShort)))}>{completing ? 'Saving…' : 'Complete & record payment'}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
     <Dialog open={!!editDraft} onOpenChange={(open) => !open && setEditDraft(null)}>

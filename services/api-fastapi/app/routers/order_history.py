@@ -17,6 +17,7 @@ from app.routers.sales_insights import ID_BATCH_SIZE, _page_rows
 from app.routers.transactions import (
     _item_discounts_supported_check, _transaction_item_addons_supported_check, order_overrides_supported_check,
 )
+from app.split_payment import split_label
 
 router = APIRouter(tags=["order-history"])
 PH_TZ = timezone(PH_UTC_OFFSET)
@@ -160,6 +161,7 @@ def _build_entry(
     method = (digital or {}).get("payment_method") or (tx or {}).get("payment_method")
     if method == "card" and (tx or {}).get("card_type"):
         method = f"Card ({tx['card_type']})"
+    method = split_label(method, tx, due)
 
     return {
         "id": digital_id or tx_id,

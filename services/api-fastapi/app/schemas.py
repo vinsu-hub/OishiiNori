@@ -310,6 +310,9 @@ class CreateTransactionRequest(BaseModel):
     guest_count: int | None = Field(default=None, gt=0)
     payment_method: TransactionPaymentMethod | None = None
     card_type: TransactionCardType | None = None
+    # Split payment (0092): the cash received, when the rest was paid by
+    # payment_method (an online method or card).
+    cash_part: float | None = Field(default=None, gt=0)
     # Required when order_type == "delivery" (validated in the router,
     # same "requirement depends on another field" posture as
     # CreateDigitalOrderRequest's own delivery fields).
@@ -414,6 +417,7 @@ class TransactionResponse(BaseModel):
     guest_count: int | None = None
     payment_method: TransactionPaymentMethod | None = None
     card_type: TransactionCardType | None = None
+    cash_part: float | None = None
     force_vat_exempt: bool = False
     # Kitchen Display "planned" lane: a sent hanged order, or a scheduled
     # online order (its schedule lives on digital_orders, not here).
@@ -460,6 +464,9 @@ class SwitchTableRequest(BaseModel):
 class SettlePaymentRequest(BaseModel):
     payment_method: TransactionPaymentMethod = "cash"
     card_type: TransactionCardType | None = None
+    # Split payment (0092): the cash received, when the rest was paid by
+    # payment_method (an online method or card).
+    cash_part: float | None = Field(default=None, gt=0)
 
 
 class KitchenStatusUpdateRequest(BaseModel):
@@ -716,6 +723,9 @@ class CompleteOnlineOrderRequest(BaseModel):
     # customer actually paid with when the order arrived.
     payment_method: PaymentMethod | None = Field(default=None, max_length=60)
     reference: str | None = Field(default=None, max_length=120)
+    # Split payment (0092): the cash received, when the rest was paid by
+    # payment_method (an online method or card).
+    cash_part: float | None = Field(default=None, gt=0)
 
 
 class OnlineOrderItemsEditRequest(BaseModel):
@@ -1967,6 +1977,7 @@ class RefundOut(BaseModel):
     opened_at: datetime | None = None
     order_type: str | None = None
     payment_method: str | None = None
+    cash_part: float | None = None
     payment_status: str | None = None
     items: list[str] = []
 

@@ -9,6 +9,7 @@ import { advanceWindow, formatAdvanceTime, phInputTime, phLocalToIso } from '@/l
 import { useVisiblePolling } from '@/hooks/useVisiblePolling';
 import { AdvanceOverrideDialog, forgetOverrideKey, rememberOverrideKey } from '@/components/pos/AdvanceOverrideDialog';
 import { formatCurrency } from '@/lib/utils';
+import { EMPTY_SPLIT, SplitPaymentFields, paidByLabel, splitBody, splitProblem, type SplitPayment } from '@/components/pos/SplitPayment';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -60,6 +61,11 @@ function linesFromOrder(order: ApiTransaction): EditLine[] {
   }));
 }
 
+// An online order's total already includes its delivery fee.
+function amountDue(order: ApiTransaction): number {
+  return order.total_amount + (order.order_source === 'online' ? 0 : order.delivery?.delivery_fee ?? 0);
+}
+
 // Plain-language difference after an edit: what the cashier must do now.
 function differenceText(order: ApiTransaction, previousTotal: number, newTotal: number): string {
   const diff = Math.round((newTotal - previousTotal) * 100) / 100;
@@ -81,6 +87,7 @@ export function AdvanceOrdersSection({ orderType }: { orderType: 'takeout' | 'de
   const [settleTarget, setSettleTarget] = useState<ApiTransaction | null>(null);
   const [settleMethod, setSettleMethod] = useState<TransactionPaymentMethod>('cash');
   const [settleCardType, setSettleCardType] = useState<TransactionCardType | null>(null);
+  const [split, setSplit] = useState<SplitPayment | null>(null);
   const [settling, setSettling] = useState(false);
   const [printingId, setPrintingId] = useState<string | null>(null);
   const [receiptBusiness, setReceiptBusiness] = useState<ReceiptBusiness | null>(null);
@@ -236,6 +243,7 @@ export function AdvanceOrdersSection({ orderType }: { orderType: 'takeout' | 'de
         lines, discountAmount: current.discount_amount, taxAmount: current.tax_amount,
         deliveryFee, totalAmount: current.total_amount + deliveryFee,
         paymentMethod: current.payment_status === 'unpaid' ? null : current.payment_method,
+        cashPart: current.payment_status === 'unpaid' ? null : current.cash_part,
         payOnDelivery: current.payment_status === 'unpaid' && current.order_type === 'delivery',
         payOnPickup: current.payment_status === 'unpaid' && current.order_type === 'takeout',
         scheduledFor: current.scheduled_for,
@@ -266,7 +274,8 @@ export function AdvanceOrdersSection({ orderType }: { orderType: 'takeout' | 'de
     if (!settleTarget) return;
     setSettling(true);
     try {
-      const updated = await settleTransactionPayment(settleTarget.id, settleMethod, settleCardType);
+      const payment = split ? splitBody(split) : { payment_method: settleMethod, card_type: settleCardType, cash_part: null };
+      const updated = await settleTransactionPayment(settleTarget.id, payment.payment_method, payment.card_type, payment.cash_part);
       setOrders((previous) => previous.map((row) => row.id === updated.id ? updated : row));
       setSettleTarget(null);
       toast.success(`Payment recorded for order #${updated.order_number ?? updated.id.slice(0, 8)}`);
@@ -309,7 +318,7 @@ export function AdvanceOrdersSection({ orderType }: { orderType: 'takeout' | 'de
           </Badge>
           <Badge variant={unpaid ? 'destructive' : 'outline'} className="gap-1">
             <Banknote className="h-3.5 w-3.5" aria-hidden />
-            {unpaid ? (orderType === 'takeout' ? 'Pay at pickup' : 'Pay on delivery') : `Paid · ${PAYMENT_NAME[order.payment_method ?? ''] ?? order.payment_method ?? '—'}`}
+            {unpaid ? (orderType === 'takeout' ? 'Pay at pickup' : 'Pay on delivery') : `Paid · ${paidByLabel(order.payment_method, order.cash_part, amountDue(order))}`}
           </Badge>
           <Badge variant="secondary" className="gap-1">
             {orderType === 'delivery' ? <Bike className="h-3.5 w-3.5" aria-hidden /> : <ShoppingBag className="h-3.5 w-3.5" aria-hidden />}
@@ -325,7 +334,7 @@ export function AdvanceOrdersSection({ orderType }: { orderType: 'takeout' | 'de
           {order.items.map((item) => <li key={item.id} className="flex gap-2"><span className="font-semibold tabular-nums">{item.quantity}×</span><span>{names.get(item.product_size_id) ?? 'Item'}</span></li>)}
         </ul>
         <div className="mt-auto flex flex-wrap gap-2 pt-1">
-          {canReceivePayment && unpaid && <Button size="sm" className="gap-1" onClick={() => { setSettleTarget(order); setSettleMethod('cash'); setSettleCardType(null); }}><Banknote className="h-4 w-4" />Payment received</Button>}
+          {canReceivePayment && unpaid && <Button size="sm" className="gap-1" onClick={() => { setSettleTarget(order); setSettleMethod('cash'); setSettleCardType(null); setSplit(null); }}><Banknote className="h-4 w-4" />Payment received</Button>}
           {printReceiptAllowed(user?.role) && <Button size="sm" variant="outline" disabled={printingId === order.id} onClick={() => void reprintOrder(order)}><Printer className="mr-1 h-4 w-4" />{printingId === order.id ? 'Preparing…' : 'Reprint slip'}</Button>}
           {canEditItems && !done && <Button size="sm" variant="outline" onClick={() => openItemsEdit(order)}><Pencil className="mr-1 h-4 w-4" />Edit</Button>}
           {canEdit && <Button size="sm" variant="outline" onClick={() => { setEdit(order); setNewTime(phInputTime(new Date(order.scheduled_for!))); }}><Clock className="mr-1 h-4 w-4" />Change time</Button>}
@@ -423,10 +432,11 @@ export function AdvanceOrdersSection({ orderType }: { orderType: 'takeout' | 'de
     </Dialog>
     <Dialog open={!!settleTarget} onOpenChange={(open) => !open && !settling && setSettleTarget(null)}>
       <DialogContent><DialogHeader><DialogTitle>Payment received for order #{settleTarget?.order_number}</DialogTitle><DialogDescription>Confirm the amount and payment method before recording payment.</DialogDescription></DialogHeader>
-        <p className="rounded-md bg-muted px-4 py-3 text-center text-2xl font-bold">{settleTarget ? formatCurrency(settleTarget.total_amount + (settleTarget.delivery?.delivery_fee ?? 0)) : ''}</p>
-        <div className="grid grid-cols-2 gap-2">{(['cash', 'gcash', 'card', 'bdo', 'maya'] as const).map((method) => <Button key={method} type="button" variant={settleMethod === method ? 'default' : 'outline'} onClick={() => { setSettleMethod(method); setSettleCardType(null); }}>{method === 'gcash' ? 'GCash' : method === 'bdo' ? 'BDO' : method === 'maya' ? 'Maya' : method === 'card' ? 'Card' : 'Cash'}</Button>)}</div>
-        {settleMethod === 'card' && <div className="flex gap-2">{(['debit', 'credit'] as const).map((type) => <Button key={type} type="button" className="flex-1" variant={settleCardType === type ? 'default' : 'outline'} onClick={() => setSettleCardType(type)}>{type === 'debit' ? 'Debit' : 'Credit'}</Button>)}</div>}
-        <DialogFooter><Button variant="outline" disabled={settling} onClick={() => setSettleTarget(null)}>Cancel</Button><Button disabled={settling || (settleMethod === 'card' && !settleCardType)} onClick={() => void confirmPayment()}>{settling ? 'Saving…' : 'Confirm payment received'}</Button></DialogFooter>
+        <p className="rounded-md bg-muted px-4 py-3 text-center text-2xl font-bold">{settleTarget ? formatCurrency(amountDue(settleTarget)) : ''}</p>
+        <div className="grid grid-cols-2 gap-2">{(['cash', 'gcash', 'card', 'bdo', 'maya'] as const).map((method) => <Button key={method} type="button" variant={!split && settleMethod === method ? 'default' : 'outline'} onClick={() => { setSettleMethod(method); setSettleCardType(null); setSplit(null); }}>{method === 'gcash' ? 'GCash' : method === 'bdo' ? 'BDO' : method === 'maya' ? 'Maya' : method === 'card' ? 'Card' : 'Cash'}</Button>)}<Button type="button" aria-pressed={!!split} variant={split ? 'default' : 'outline'} onClick={() => setSplit(EMPTY_SPLIT)}>Split (cash + online)</Button></div>
+        {split && settleTarget && <SplitPaymentFields value={split} onChange={setSplit} total={amountDue(settleTarget)} />}
+        {!split && settleMethod === 'card' && <div className="flex gap-2">{(['debit', 'credit'] as const).map((type) => <Button key={type} type="button" className="flex-1" variant={settleCardType === type ? 'default' : 'outline'} onClick={() => setSettleCardType(type)}>{type === 'debit' ? 'Debit' : 'Credit'}</Button>)}</div>}
+        <DialogFooter><Button variant="outline" disabled={settling} onClick={() => setSettleTarget(null)}>Cancel</Button><Button disabled={settling || (split ? !settleTarget || !!splitProblem(split, amountDue(settleTarget)) : settleMethod === 'card' && !settleCardType)} onClick={() => void confirmPayment()}>{settling ? 'Saving…' : 'Confirm payment received'}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   </div>;

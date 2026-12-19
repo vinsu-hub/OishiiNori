@@ -6,6 +6,7 @@ summary includes unpaid orders, while these sales views do not.
 
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,6 +15,7 @@ from app.auth import CurrentUser, get_current_user, require_role_or_grant
 from app.deps import get_supabase
 from app.ph_time import PH_UTC_OFFSET, today_ph
 from app.schemas import SalesInsightsResponse
+from app.split_payment import cash_share, split_payment_supported_check
 
 router = APIRouter(tags=["dashboard"])
 PH_TZ = timezone(PH_UTC_OFFSET)
@@ -54,11 +56,15 @@ def _page_rows(query) -> list[dict]:
         offset += PAGE_SIZE
 
 
+def _split_column(db) -> str:
+    return ", cash_part" if split_payment_supported_check(db) else ""
+
+
 def _transactions(db, start: datetime, end: datetime) -> list[dict]:
     """Dated by sales_at (0091): an advance order is a sale on its pickup day."""
     query = (
         db.table("transactions")
-        .select("id, sales_at, total_amount, order_type, order_source, payment_method, card_type")
+        .select("id, sales_at, total_amount, order_type, order_source, payment_method, card_type" + _split_column(db))
         .gte("sales_at", start.astimezone(timezone.utc).isoformat())
         .lt("sales_at", end.astimezone(timezone.utc).isoformat())
         .neq("status", "voided")
@@ -188,9 +194,12 @@ def get_sales_insights(
         source = row.get("order_source") or "unspecified"
         source = source if source in SOURCE_NAMES else "unspecified"
         method = _payment_name(row, digital_methods)
-        for target in (by_payment[method], by_payment_source[(source, method)]):
-            target["revenue"] += value
-            target["order_count"] += 1
+        # A split order shows under both of its methods, each with its share.
+        cash = 0.0 if method == "cash" else float(cash_share(row, Decimal(str(value))))
+        for name, amount in ((method, value - cash), *((("cash", cash),) if cash else ())):
+            for target in (by_payment[name], by_payment_source[(source, name)]):
+                target["revenue"] += amount
+                target["order_count"] += 1
         opened = datetime.fromisoformat(row["sales_at"].replace("Z", "+00:00")).astimezone(PH_TZ)
         bucket = opened.strftime("%Y-%m-%dT%H") if period == "day" else opened.date().isoformat()
         for target in (by_type[kind], by_source[source], hourly[opened.hour], series[bucket]):

@@ -235,7 +235,7 @@ export default function OrderQueue() {
     setRefunding(true);
     try {
       await createRefund({ transaction_id: refundTarget.id, reason: refundReason.trim() });
-      const paidCash = refundTarget.payment_status === 'paid' && refundTarget.payment_method === 'cash';
+      const paidCash = refundTarget.payment_status === 'paid' && (refundTarget.payment_method === 'cash' || !!refundTarget.cash_part);
       toast.success(
         `Order refunded${refundReturnsStock(refundTarget, refundReason) ? ' and stock returned' : ''}.` +
           (paidCash ? ' Pay the customer, then record it in Shift Reports → Cash refund.' : ''),

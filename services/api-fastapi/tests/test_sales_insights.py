@@ -21,6 +21,7 @@ class Query:
 
     def select(self, *_): return self
     def order(self, *_): return self
+    def limit(self, *_): return self
     def gte(self, key, value):
         self.filters.append(lambda row: row[key] >= value)
         return self
@@ -147,6 +148,14 @@ class SalesInsightsTests(unittest.TestCase):
         self.assertEqual(by_size["Small"]["revenue"], 10010)
         self.assertEqual(by_size["Large"]["quantity_sold"], 1)
         self.assertEqual(by_size["Large"]["revenue"], 20)
+
+    def test_split_order_is_divided_between_its_methods(self):
+        row = {"id": "s", "opened_at": "2026-10-05T00:00:00+00:00", "total_amount": 849, "order_type": "takeout", "order_source": "pos",
+               "payment_method": "gcash", "cash_part": 500, "status": "closed", "payment_status": "paid"}
+        with patch.object(sales_insights, "get_supabase", return_value=DB([row], [])):
+            data = self.client().get("/dashboard/sales-insights?period=day&anchor=2026-10-05").json()
+        self.assertEqual({r["payment_method"]: r["revenue"] for r in data["by_payment_method"]}, {"cash": 500, "gcash": 349})
+        self.assertEqual((data["revenue"], data["order_count"]), (849, 1))
 
     def test_advance_order_is_a_sale_on_its_pickup_day(self):
         boat = {"id": "boat", "opened_at": "2026-10-05T05:00:00+00:00", "scheduled_for": "2026-10-09T08:30:00+00:00",

@@ -18,6 +18,7 @@ class Query:
         self.single = True
         return self
     def order(self, *_): return self
+    def limit(self, *_): return self
     def eq(self, key, value):
         self.filters.append(lambda row: row.get(key) == value)
         return self
@@ -90,6 +91,28 @@ class ShiftReportTests(unittest.TestCase):
         self.assertEqual(report["cash_drawer"]["difference"], 0)
         self.assertEqual(len(report["entries"]), 4)
         self.assertEqual((report["sales"]["grab_settlement"], report["sales"]["grab_orders"]), (0, 0))
+
+    def test_split_payment_puts_only_its_cash_in_the_drawer(self):
+        during = "2026-10-10T01:00:00+00:00"
+        sale = {"opened_at": during, "paid_at": None, "discount_amount": 0, "tax_amount": 0,
+                "card_type": None, "payment_status": "paid"}
+        db = DB(business_settings=[], transactions=[
+                    {**sale, "id": "split", "total_amount": 849, "payment_method": "gcash", "cash_part": 500},
+                    # POS delivery: 300 + a 60 fee, 40 of it in cash. The rider
+                    # keeps the 40 and gets 20 more from the drawer.
+                    {**sale, "id": "rider", "total_amount": 300, "payment_method": "maya", "cash_part": 40},
+                    {**sale, "id": "plain", "total_amount": 100, "payment_method": "gcash", "cash_part": None},
+                ], digital_orders=[], deliveries=[{"id": "d", "transaction_id": "rider", "delivery_fee": 60}],
+                cash_expenses=[], shift_cash_movements=[])
+        shift = {"id": "shift", "shift_number": 44, "business_date": "2026-10-10",
+                 "opened_at": "2026-10-09T16:00:00+00:00", "opened_by": "ana", "starting_cash": 100}
+        report = build_shift_report(db, shift, datetime(2026, 10, 10, 8, tzinfo=timezone.utc), 580)
+        self.assertEqual(report["payments"], {"Cash": 540.0, "GCASH": 449.0, "MAYA": 320.0})
+        self.assertEqual(report["sales"]["gross"], 1309)
+        self.assertEqual(report["sales"]["order_count"], 3)
+        drawer = report["cash_drawer"]
+        self.assertEqual((drawer["rider_fees_cash"], drawer["rider_fees_deductible"]), (40, 20))
+        self.assertEqual((drawer["expected_cash"], drawer["difference"]), (580, 0))
 
     def test_grab_settlement_is_not_in_gross_sales(self):
         during = "2026-10-10T01:00:00+00:00"
