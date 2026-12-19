@@ -23,7 +23,7 @@ import logging
 import re
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from cachetools import TTLCache
@@ -33,7 +33,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Res
 
 from app.auth import CurrentUser, get_current_user, require_role, verify_override_key
 from app.deps import get_supabase
-from app.ph_time import ph_day_bounds_utc, today_ph
+from app.ph_time import PH_UTC_OFFSET, ph_day_bounds_utc, today_ph
 from app.idempotency import check_idempotency_key, record_idempotency_key
 from app.rate_limit import client_ip, enforce_rate_limit, local_rate_limit, public_cache
 from app.routers.business_days import fetch_open_shift, is_open_today
@@ -46,6 +46,7 @@ from app.routers.transactions import (
     live_cache_version, order_overrides_supported_check, replace_transaction_items, settle_payment,
 )
 from app.schemas import (
+    BoatDepositCollectRequest,
     BoatDepositReturnRequest,
     CompleteOnlineOrderRequest,
     CreateDigitalOrderRequest,
@@ -953,8 +954,24 @@ def list_sushi_boat_deposits(user: CurrentUser = Depends(get_current_user)):
     return rows
 
 
+def _deposit_collected_at(row: dict, received_on: date | None) -> datetime:
+    """Now, or the end of an earlier day it was received on: after that day's
+    shift, so neither today's drawer nor a closed one changes."""
+    now = datetime.now(timezone.utc)
+    if received_on is None or received_on == today_ph():
+        return now
+    placed_on = (_parse_time(row["created_at"]) + PH_UTC_OFFSET).date()
+    if received_on > today_ph() or received_on < placed_on:
+        raise HTTPException(status_code=400, detail="The date received must be between the order date and today")
+    return datetime.fromisoformat(ph_day_bounds_utc(received_on)[1])
+
+
 @router.post("/sushi-boat-deposits/{deposit_id}/collect")
-def collect_sushi_boat_deposit(deposit_id: str, user: CurrentUser = Depends(get_current_user)):
+def collect_sushi_boat_deposit(deposit_id: str, body: BoatDepositCollectRequest | None = None,
+                               user: CurrentUser = Depends(get_current_user)):
+    """Records how the deposit was paid and the day it was received: only cash
+    received during a shift belongs in that shift's drawer. Without a body
+    (an older open tab) it's paid like its order, now."""
     _require_deposit_staff(user)
     supabase = get_supabase()
     row_result = supabase.table("sushi_boat_deposits").select("*").eq("id", deposit_id).maybe_single().execute()
@@ -971,8 +988,10 @@ def collect_sushi_boat_deposit(deposit_id: str, user: CurrentUser = Depends(get_
         order = supabase.table("digital_orders").select("status").eq("id", row["digital_order_id"]).maybe_single().execute().data
         if not order or order.get("status") != "approved":
             raise HTTPException(status_code=409, detail="Approve the online order before recording its deposit")
+    collected_at = _deposit_collected_at(row, body.received_on if body else None)
     changed = supabase.table("sushi_boat_deposits").update({
-        "collected_at": datetime.now(timezone.utc).isoformat(), "collected_by": user.id,
+        "collected_at": collected_at.isoformat(), "collected_by": user.id,
+        **({"deposit_method": body.method} if body else {}),
     }).eq("id", deposit_id).is_("collected_at", "null").execute()
     if not changed.data:
         raise HTTPException(status_code=409, detail="Deposit was updated by another staff member")

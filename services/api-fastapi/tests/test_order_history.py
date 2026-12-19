@@ -1,4 +1,4 @@
-"""Placed-date history: PH time blocks, 22:00 rollover, de-duplication, and money."""
+"""Sales-day history: PH time blocks, 22:00 rollover, de-duplication, and money."""
 
 import unittest
 from datetime import date
@@ -49,13 +49,15 @@ class DB:
 def tx(key, opened, amount, **other):
     return {"id": key, "opened_at": opened, "total_amount": amount, "status": "open",
             "payment_status": "paid", "order_source": "pos", "order_type": "takeout",
-            "discount_amount": 0, "discount_type_id": None, "employee_id": "cashier", **other}
+            "discount_amount": 0, "discount_type_id": None, "employee_id": "cashier",
+            "sales_at": other.get("scheduled_for") or opened, **other}
 
 
 def digital(key, created, linked=None, **other):
     return {"id": key, "created_at": created, "transaction_id": linked,
             "order_number": 100, "order_channel": "pickup", "status": "approved" if linked else "pending",
-            "payment_method": "Maya", "subtotal": 150, "scheduled_for": None, **other}
+            "payment_method": "Maya", "subtotal": 150, "scheduled_for": None,
+            "history_at": created if other.get("status") == "rejected" else other.get("scheduled_for") or created, **other}
 
 
 class HistoryTests(unittest.TestCase):
@@ -105,7 +107,7 @@ class HistoryTests(unittest.TestCase):
             list_order_history(date(2026, 10, 12), SimpleNamespace(role="kitchen"))
         self.assertEqual(denied.exception.status_code, 403)
 
-    def test_includes_all_placed_orders_once_even_when_transaction_fires_another_day(self):
+    def test_includes_each_order_once_on_its_sales_day(self):
         db = DB(
             transactions=[
                 tx("pos", "2026-10-12T02:00:00+00:00", 180, discount_amount=20,
@@ -139,14 +141,33 @@ class HistoryTests(unittest.TestCase):
              patch("app.routers.order_history._item_discounts_supported_check", return_value=True), \
              patch("app.routers.order_history._transaction_item_addons_supported_check", return_value=False):
             rows = list_order_history(date(2026, 10, 12), SimpleNamespace(role="employee"))
+            next_day = list_order_history(date(2026, 10, 13), SimpleNamespace(role="employee"))
         by_id = {row["id"]: row for row in rows}
-        self.assertEqual(set(by_id), {"pos", "same-order", "late-order", "pending-order"})
+        self.assertEqual(set(by_id), {"pos", "same-order", "pending-order"})
+        self.assertEqual([row["id"] for row in next_day], ["late-order"])
+        by_id["late-order"] = next_day[0]
         self.assertEqual(by_id["pos"]["discount"]["scope"], "one_unit")
         self.assertEqual(by_id["pos"]["recorded_paid"], 180)
         self.assertEqual(by_id["late-order"]["transaction_id"], "late-tx")
         self.assertEqual(by_id["late-order"]["labels"], ["Advance", "Online", "Takeout"])
         self.assertEqual(by_id["pending-order"]["recorded_paid"], 0)
         self.assertEqual(by_id["pending-order"]["outstanding"], 150)
+
+    def test_advance_moves_to_pickup_day_and_declined_stays_on_placed_day(self):
+        db = DB(
+            transactions=[tx("boat", "2026-12-15T05:09:00+00:00", 3599, scheduled_for="2026-12-19T08:30:00+00:00")],
+            digital_orders=[digital("declined", "2026-12-19T11:54:00+00:00", status="rejected",
+                                    scheduled_for="2026-12-24T07:00:00+00:00", rejected_reason="Use the form")],
+        )
+        with patch("app.routers.order_history.get_supabase", return_value=db), \
+             patch("app.routers.order_history._item_discounts_supported_check", return_value=False), \
+             patch("app.routers.order_history._transaction_item_addons_supported_check", return_value=False):
+            days = {d: {row["id"]: row for row in list_order_history(date(2026, 12, d), SimpleNamespace(role="employee"))}
+                    for d in (15, 19, 24)}
+        self.assertEqual({d: set(rows) for d, rows in days.items()}, {15: set(), 19: {"boat", "declined"}, 24: set()})
+        self.assertEqual(days[19]["boat"]["placed_at"], "2026-12-15T05:09:00+00:00")
+        self.assertEqual(days[19]["boat"]["period"], "afternoon")
+        self.assertEqual(days[19]["declined"]["rejected_reason"], "Use the form")
 
 
 if __name__ == "__main__":

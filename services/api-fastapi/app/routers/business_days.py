@@ -275,12 +275,14 @@ def list_business_days(user: CurrentUser = Depends(get_current_user)):
 
 @router.get("/business-days/{business_date}/items", response_model=BusinessDayItemsResponse)
 def get_business_day_items(business_date: date, user: CurrentUser = Depends(get_current_user)):
-    """Items by sold size for every non-voided order, including unpaid."""
+    """Items by sold size for every non-voided order, including unpaid.
+    sales_at (0091): an advance order counts on its pickup day, not the day
+    it was punched."""
     require_role_or_grant(user, "business-day-report", "manager", "executive")
     supabase = get_supabase()
     start, end = ph_day_bounds_utc(business_date)
     transactions = _page_rows(supabase.table("transactions").select("id")
-                              .gte("opened_at", start).lte("opened_at", end)
+                              .gte("sales_at", start).lte("sales_at", end)
                               .neq("status", "voided").order("id"))
     rows: dict[str, dict] = {}
     ids = [row["id"] for row in transactions]

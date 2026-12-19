@@ -211,6 +211,9 @@ export interface SushiBoatDeposit {
   product_size_id: string;
   unit_number: number;
   amount: number;
+  created_at: string;
+  /** null = recorded before 2026-12-20: taken as paid like its order. */
+  deposit_method?: string | null;
   collected_at: string | null;
   collected_by: string | null;
   collected_by_name: string | null;
@@ -236,8 +239,11 @@ export function fetchSushiBoatDeposits(): Promise<SushiBoatDeposit[]> {
   return request('/sushi-boat-deposits');
 }
 
-export function collectSushiBoatDeposit(id: string): Promise<SushiBoatDeposit> {
-  return request(`/sushi-boat-deposits/${id}/collect`, { method: 'POST' });
+export type BoatDepositMethod = 'Cash' | 'GCash' | 'Maya' | 'Bank transfer' | 'Card' | 'Other';
+
+/** received_on: the PH day it was received (YYYY-MM-DD), when that wasn't today. */
+export function collectSushiBoatDeposit(id: string, body: { method: BoatDepositMethod; received_on?: string }): Promise<SushiBoatDeposit> {
+  return request(`/sushi-boat-deposits/${id}/collect`, { method: 'POST', body: JSON.stringify(body) });
 }
 
 export function handoffSushiBoatDeposit(id: string): Promise<SushiBoatDeposit> {
@@ -464,6 +470,8 @@ export interface CreateProductSizeInput {
   price: number;
   scale_factor?: number;
   sort_order?: number;
+  /** Platters and boats only: pieces the kitchen logs per order. */
+  total_pieces?: number;
 }
 
 export interface CreateProductRequest {
@@ -497,7 +505,7 @@ export function createProductSize(productId: string, body: CreateProductSizeInpu
 
 export function updateProductSize(
   sizeId: string,
-  body: Partial<{ size_label: string; price: number; scale_factor: number; sort_order: number }>
+  body: Partial<{ size_label: string; price: number; scale_factor: number; sort_order: number; total_pieces: number }>
 ): Promise<ApiProductSize> {
   return request(`/product-sizes/${sizeId}`, { method: 'PATCH', body: JSON.stringify(body) });
 }
@@ -814,6 +822,9 @@ export interface OrderHistoryEntry {
   digital_order_id: string | null;
   order_number: number | null;
   placed_at: string;
+  /** When it counts as a sale: an advance order's pickup time, otherwise placed_at. */
+  sales_at: string;
+  rejected_reason: string | null;
   period: 'overnight' | 'morning' | 'afternoon' | 'evening';
   labels: string[];
   status: string;

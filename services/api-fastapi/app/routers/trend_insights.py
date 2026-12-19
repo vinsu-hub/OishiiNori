@@ -25,14 +25,15 @@ def _batched_rows(db, table: str, columns: str, key: str, ids: list[str]) -> lis
 
 
 def _transactions(db, start: datetime, end: datetime) -> list[dict]:
+    """Dated by sales_at (0091): an advance order is a sale on its pickup day."""
     if end <= start:
         return []
     query = (db.table("transactions")
-             .select("id,opened_at,total_amount,order_type,order_source,guest_count,discount_type_id,discount_amount")
-             .gte("opened_at", start.astimezone(timezone.utc).isoformat())
-             .lt("opened_at", end.astimezone(timezone.utc).isoformat())
+             .select("id,sales_at,total_amount,order_type,order_source,guest_count,discount_type_id,discount_amount")
+             .gte("sales_at", start.astimezone(timezone.utc).isoformat())
+             .lt("sales_at", end.astimezone(timezone.utc).isoformat())
              .neq("status", "voided").eq("payment_status", "paid")
-             .order("opened_at").order("id"))
+             .order("sales_at").order("id"))
     return _page_rows(query)
 
 
@@ -98,7 +99,8 @@ def trend_insights(
     previous_start = start - timedelta(days=days)
     previous_end = previous_start + (end - start)
     db = get_supabase()
-    current = _transactions(db, start, end)
+    # The whole last day: an advance order paid but due later today counts.
+    current = _transactions(db, start, datetime.combine(date_to + timedelta(days=1), time.min, PH_TZ))
     previous = _transactions(db, previous_start, previous_end)
     current_items = _items(db, current)
     previous_items = _items(db, previous)
@@ -137,7 +139,7 @@ def trend_insights(
         for target in (source[origin], fulfillment[kind]):
             target["revenue"] += value
             target["order_count"] += 1
-        opened = datetime.fromisoformat(row["opened_at"].replace("Z", "+00:00")).astimezone(PH_TZ)
+        opened = datetime.fromisoformat(row["sales_at"].replace("Z", "+00:00")).astimezone(PH_TZ)
         daily[opened.date().isoformat()]["revenue"] += value
         daily[opened.date().isoformat()]["order_count"] += 1
         heatmap[(opened.weekday(), opened.hour)] += 1
@@ -152,7 +154,7 @@ def trend_insights(
             group["discount_amount"] += float(row.get("discount_amount") or 0)
 
     for row in previous:
-        opened = datetime.fromisoformat(row["opened_at"].replace("Z", "+00:00")).astimezone(PH_TZ)
+        opened = datetime.fromisoformat(row["sales_at"].replace("Z", "+00:00")).astimezone(PH_TZ)
         previous_daily[opened.date().isoformat()]["revenue"] += float(row["total_amount"])
         previous_daily[opened.date().isoformat()]["order_count"] += 1
 
