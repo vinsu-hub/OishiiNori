@@ -2,12 +2,13 @@
 "Deposit boat" as a menu item; takeout/delivery boats now get ledger rows."""
 
 import unittest
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 
-from app.routers import transactions
+from app.routers import digital_menu, transactions
 from app.routers.shift_reports import _boat_deposit_cash
 from app.routers.transactions import _boat_deposit_sizes, _record_pos_boat_deposits
 from app.schemas import CreateTransactionRequest
@@ -126,6 +127,38 @@ class DrawerTests(unittest.TestCase):
         cash_in, cash_out = _boat_deposit_cash(db, self.START, self.END)
         self.assertEqual(float(cash_in), 2000.0)
         self.assertEqual(float(cash_out), 800.0)
+
+    def test_recorded_method_beats_the_order_payment(self):
+        at = "2026-11-11T02:00:00+00:00"
+        db = DB(
+            sushi_boat_deposits=[
+                {"id": "d1", "amount": 2500, "transaction_id": "cash-tx", "collected_at": at, "deposit_method": "GCash"},
+                {"id": "d2", "amount": 1000, "transaction_id": "gcash-tx", "collected_at": at, "deposit_method": "Cash"},
+            ],
+            transactions=[{"id": "cash-tx", "payment_method": "cash"}, {"id": "gcash-tx", "payment_method": "gcash"}],
+        )
+        self.assertEqual(float(_boat_deposit_cash(db, self.START, self.END)[0]), 1000.0)
+
+
+class CollectedDateTests(unittest.TestCase):
+    ROW = {"created_at": "2026-11-29T03:07:00+00:00"}
+
+    def _at(self, received_on):
+        with patch.object(digital_menu, "today_ph", return_value=date(2026, 12, 19)):
+            return digital_menu._deposit_collected_at(self.ROW, received_on)
+
+    def test_earlier_day_stays_out_of_todays_drawer(self):
+        self.assertEqual(self._at(date(2026, 11, 29)).isoformat(), "2026-11-29T15:59:59.999999+00:00")
+
+    def test_today_or_unset_is_now(self):
+        for value in (None, date(2026, 12, 19)):
+            self.assertLess(abs((datetime.now(timezone.utc) - self._at(value)).total_seconds()), 5)
+
+    def test_future_or_before_the_order_refused(self):
+        for value in (date(2026, 12, 20), date(2026, 11, 28)):
+            with self.assertRaises(HTTPException) as caught:
+                self._at(value)
+            self.assertEqual(caught.exception.status_code, 400)
 
 
 if __name__ == "__main__":

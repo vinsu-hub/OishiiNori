@@ -40,8 +40,8 @@ def get_dashboard_summary(
     transactions_result = (
         supabase.table("transactions")
         .select("id, total_amount, discount_amount, tax_amount, order_source")
-        .gte("opened_at", start)
-        .lte("opened_at", end)
+        .gte("sales_at", start)
+        .lte("sales_at", end)
         .neq("status", "voided")
         .execute()
     )

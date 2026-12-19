@@ -7,10 +7,12 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useVisiblePolling } from '@/hooks/useVisiblePolling';
-import { collectSushiBoatDeposit, fetchSushiBoatDeposits, handoffSushiBoatDeposit, returnSushiBoatDeposit, type SushiBoatDeposit } from '@/lib/api';
+import { collectSushiBoatDeposit, fetchSushiBoatDeposits, handoffSushiBoatDeposit, returnSushiBoatDeposit, type BoatDepositMethod, type SushiBoatDeposit } from '@/lib/api';
+import { todayIsoPH } from '@/lib/constants';
 import { formatCurrency } from '@/lib/utils';
 
 const dateTime = new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Manila' });
+const DEPOSIT_METHODS: BoatDepositMethod[] = ['Cash', 'GCash', 'Maya', 'Bank transfer', 'Card', 'Other'];
 
 export default function SushiBoatDeposits() {
   const [rows, setRows] = useState<SushiBoatDeposit[]>([]);
@@ -21,18 +23,35 @@ export default function SushiBoatDeposits() {
   const [method, setMethod] = useState('Cash');
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
+  const [collecting, setCollecting] = useState<SushiBoatDeposit | null>(null);
+  // Not pre-filled: the deposit is often paid differently from the order.
+  const [depositMethod, setDepositMethod] = useState<BoatDepositMethod | ''>('');
+  const [receivedOn, setReceivedOn] = useState(todayIsoPH);
 
   const load = useCallback(() => {
     fetchSushiBoatDeposits().then(setRows).catch((e) => toast.error(e instanceof Error ? e.message : 'Could not load boat deposits')).finally(() => setLoading(false));
   }, []);
   useVisiblePolling(load, 30_000);
 
-  async function mutate(id: string, action: 'collect' | 'handoff') {
+  async function saveCollection() {
+    if (!collecting || !depositMethod) return;
+    const id = collecting.id;
     setBusy(id);
     try {
-      const changed = action === 'collect' ? await collectSushiBoatDeposit(id) : await handoffSushiBoatDeposit(id);
+      const changed = await collectSushiBoatDeposit(id, { method: depositMethod, received_on: receivedOn });
       setRows((current) => current.map((row) => row.id === id ? { ...row, ...changed } : row));
-      toast.success(action === 'collect' ? 'Deposit collection recorded' : 'Boat handoff recorded. The 24-hour return window has started.');
+      setCollecting(null);
+      toast.success('Deposit collection recorded');
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not update deposit'); load(); }
+    finally { setBusy(null); }
+  }
+
+  async function recordHandoff(id: string) {
+    setBusy(id);
+    try {
+      const changed = await handoffSushiBoatDeposit(id);
+      setRows((current) => current.map((row) => row.id === id ? { ...row, ...changed } : row));
+      toast.success('Boat handoff recorded. The 24-hour return window has started.');
     } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not update deposit'); load(); }
     finally { setBusy(null); }
   }
@@ -90,14 +109,14 @@ export default function SushiBoatDeposits() {
             </div>
             <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-2">
               <div><dt className="text-muted-foreground">Scheduled</dt><dd>{row.order?.scheduled_for ? dateTime.format(new Date(row.order.scheduled_for)) : 'As soon as possible'}</dd></div>
-              <div><dt className="text-muted-foreground">Payment option</dt><dd>{row.order?.payment_method || 'Not recorded'}</dd></div>
-              {row.collected_at && <div><dt className="text-muted-foreground">Deposit collected</dt><dd>{dateTime.format(new Date(row.collected_at))}{row.collected_by_name ? ` · ${row.collected_by_name}` : ''}</dd></div>}
+              <div><dt className="text-muted-foreground">Order paid by</dt><dd>{row.order?.payment_method || 'Not recorded'}</dd></div>
+              {row.collected_at && <div><dt className="text-muted-foreground">Deposit collected</dt><dd>{row.deposit_method ? `${row.deposit_method} · ` : ''}{dateTime.format(new Date(row.collected_at))}{row.collected_by_name ? ` · ${row.collected_by_name}` : ''}</dd></div>}
               {row.handoff_at && <div><dt className="text-muted-foreground">Handoff / return due</dt><dd>{dateTime.format(new Date(row.handoff_at))}{row.handed_by_name ? ` · ${row.handed_by_name}` : ''}<br />{due ? dateTime.format(due) : '24 hours after handoff'}</dd></div>}
               {row.delivery?.address && <div className="sm:col-span-2"><dt className="text-muted-foreground">Delivery address</dt><dd>{row.delivery.address}{row.delivery.barangay ? `, ${row.delivery.barangay}` : ''}</dd></div>}
             </dl>
             <div className="flex flex-wrap gap-2">
-              {!row.collected_at && <Button size="sm" disabled={busy === row.id} onClick={() => void mutate(row.id, 'collect')}>Record deposit collected</Button>}
-              {row.collected_at && !row.handoff_at && <Button size="sm" disabled={busy === row.id} onClick={() => void mutate(row.id, 'handoff')}>Record handoff</Button>}
+              {!row.collected_at && <Button size="sm" disabled={busy === row.id} onClick={() => { setCollecting(row); setDepositMethod(''); setReceivedOn(todayIsoPH()); }}>Record deposit collected</Button>}
+              {row.collected_at && !row.handoff_at && <Button size="sm" disabled={busy === row.id} onClick={() => void recordHandoff(row.id)}>Record handoff</Button>}
               {row.handoff_at && !row.returned_at && <Button size="sm" variant="outline" onClick={() => { setSelected(row); setDeduction('0'); setMethod('Cash'); setReference(''); setNotes(''); }}>Inspect return and record refund</Button>}
             </div>
           </CardContent></Card>;
@@ -108,6 +127,15 @@ export default function SushiBoatDeposits() {
         <div className="overflow-x-auto rounded-md border"><table className="w-full min-w-[700px] text-left text-sm"><thead className="bg-muted/50"><tr><th className="p-3">Order / Boat</th><th className="p-3">Returned</th><th className="p-3">Deposit</th><th className="p-3">Deduction</th><th className="p-3">Refund recorded</th><th className="p-3">Method / reference</th><th className="p-3">Staff / notes</th></tr></thead><tbody>{returned.map((row) => <tr key={row.id} className="border-t"><td className="p-3">{row.source === 'pos' ? 'POS' : 'Online'} #{row.order?.order_number} · {row.product_name} ({row.size_label})</td><td className="p-3">{dateTime.format(new Date(row.returned_at!))}</td><td className="p-3">{formatCurrency(row.amount)}</td><td className="p-3">{formatCurrency(row.deduction_amount)}</td><td className="p-3">{formatCurrency(row.refund_amount)}</td><td className="p-3">{row.refund_method || '—'}{row.refund_reference && <><br />{row.refund_reference}</>}</td><td className="p-3">{row.returned_by_name || '—'}{row.notes && <><br />{row.notes}</>}</td></tr>)}</tbody></table></div>
       </section>}
     </div>
+
+    {collecting && <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && setCollecting(null)}>
+      <section className="w-full max-w-lg space-y-4 rounded-lg bg-background p-5 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="collect-dialog-title">
+        <div><h2 id="collect-dialog-title" className="text-lg font-semibold">Deposit collected · Order #{collecting.order?.order_number}</h2><p className="text-sm text-muted-foreground">{collecting.product_name}: {formatCurrency(collecting.amount)}. Only cash received today is added to today's cash drawer.</p></div>
+        <div className="space-y-2"><Label htmlFor="boat-deposit-method">How was the deposit paid?</Label><select id="boat-deposit-method" className="h-10 w-full rounded-md border bg-background px-3" value={depositMethod} onChange={(e) => setDepositMethod(e.target.value as BoatDepositMethod)}><option value="" disabled>Choose</option>{DEPOSIT_METHODS.map((m) => <option key={m}>{m}</option>)}</select></div>
+        <div className="space-y-2"><Label htmlFor="boat-deposit-date">Date received</Label><Input id="boat-deposit-date" type="date" max={todayIsoPH()} value={receivedOn} onChange={(e) => setReceivedOn(e.target.value)} /><p className="text-xs text-muted-foreground">Recording an old deposit? Set the day the money was actually received.</p></div>
+        <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setCollecting(null)} disabled={busy === collecting.id}>Cancel</Button><Button onClick={() => void saveCollection()} disabled={!depositMethod || !receivedOn || busy === collecting.id}>{busy === collecting.id ? 'Saving…' : 'Record deposit'}</Button></div>
+      </section>
+    </div>}
 
     {selected && <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && setSelected(null)}>
       <section className="w-full max-w-lg space-y-4 rounded-lg bg-background p-5 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="return-dialog-title">

@@ -95,10 +95,13 @@ def _boat_deposit_cash(db, start: str, end: str) -> tuple[Decimal, Decimal]:
     in cash adds to expected cash, a refund handed back in cash takes it
     out (2026-11-11)."""
     collected = _page_rows(db.table("sushi_boat_deposits")
-                           .select("id,amount,transaction_id,digital_order_id")
+                           .select("id,amount,transaction_id,digital_order_id,deposit_method")
                            .gte("collected_at", start).lt("collected_at", end).order("id"))
-    tx_ids = list({r["transaction_id"] for r in collected if r.get("transaction_id")})
-    order_ids = list({r["digital_order_id"] for r in collected if r.get("digital_order_id")})
+    # Staff say how a deposit was paid (0091); older ones are taken as paid
+    # like their order.
+    unknown = [r for r in collected if not r.get("deposit_method")]
+    tx_ids = list({r["transaction_id"] for r in unknown if r.get("transaction_id")})
+    order_ids = list({r["digital_order_id"] for r in unknown if r.get("digital_order_id")})
     cash_sources: set[str] = set()
     for offset in range(0, len(tx_ids), ID_BATCH_SIZE):
         cash_sources |= {row["id"] for row in _page_rows(db.table("transactions").select("id,payment_method")
@@ -109,7 +112,8 @@ def _boat_deposit_cash(db, start: str, end: str) -> tuple[Decimal, Decimal]:
                          .in_("id", order_ids[offset:offset + ID_BATCH_SIZE]).order("id"))
                          if (row.get("payment_method") or "").casefold() == "cash"}
     cash_in = sum((money(r["amount"]) for r in collected
-                   if (r.get("transaction_id") or r.get("digital_order_id")) in cash_sources), Decimal("0"))
+                   if (r["deposit_method"].casefold() == "cash" if r.get("deposit_method")
+                       else (r.get("transaction_id") or r.get("digital_order_id")) in cash_sources)), Decimal("0"))
     returned = _page_rows(db.table("sushi_boat_deposits").select("id,refund_amount,refund_method")
                           .gte("returned_at", start).lt("returned_at", end).order("id"))
     cash_out = sum((money(r["refund_amount"]) for r in returned

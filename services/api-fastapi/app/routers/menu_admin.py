@@ -356,9 +356,10 @@ def update_product(product_id: str, body: ProductUpdate, user: CurrentUser = Dep
         .order("sort_order")
         .execute()
     )
+    pieces = _total_pieces(supabase, [s["id"] for s in sizes_result.data]) if product.get("is_bundle") else {}
     for s in sizes_result.data:
         s["availability"] = "available"
-        s["total_pieces"] = None
+        s["total_pieces"] = pieces.get(s["id"])
     product["sizes"] = sizes_result.data
     return product
 
@@ -368,6 +369,26 @@ def update_product(product_id: str, body: ProductUpdate, user: CurrentUser = Dep
 # ---------------------------------------------------------------------------
 
 
+def _save_total_pieces(db, size_id: str, total_pieces: int) -> None:
+    """A platter/boat size without this row can't have its rolls logged, so
+    its ticket gets stuck on the Kitchen Display."""
+    updated = (db.table("bundle_components").update({"total_pieces": total_pieces})
+               .eq("product_size_id", size_id).execute())
+    if not updated.data:
+        db.table("bundle_components").insert({
+            "product_size_id": size_id, "total_pieces": total_pieces, "draws_from": "Oishii Maki Rolls",
+            "allocation_method": "Kitchen confirms actual allocation during prep", "notes": "Set in Menu Editing",
+        }).execute()
+
+
+def _total_pieces(db, size_ids: list[str]) -> dict[str, int]:
+    if not size_ids:
+        return {}
+    rows = (db.table("bundle_components").select("product_size_id, total_pieces")
+            .in_("product_size_id", size_ids).execute().data or [])
+    return {r["product_size_id"]: r["total_pieces"] for r in rows}
+
+
 @router.post("/products/{product_id}/sizes", response_model=ProductSizeOut)
 def create_product_size(
     product_id: str, body: ProductSizeCreate, user: CurrentUser = Depends(get_current_user)
@@ -375,9 +396,12 @@ def create_product_size(
     require_role(user, "manager", "executive", "employee")
     supabase = get_supabase()
 
-    existing = supabase.table("products").select("id").eq("id", product_id).maybe_single().execute()
+    existing = supabase.table("products").select("id, is_bundle").eq("id", product_id).maybe_single().execute()
     if not existing or not existing.data:
         raise HTTPException(status_code=404, detail="Product not found")
+    is_bundle = bool(existing.data.get("is_bundle"))
+    if is_bundle and not body.total_pieces:
+        raise HTTPException(status_code=400, detail="Enter how many pieces this platter size has")
 
     try:
         result = (
@@ -397,8 +421,15 @@ def create_product_size(
         raise HTTPException(status_code=409, detail="This product already has a size with that label")
 
     size = result.data[0]
+    if is_bundle:
+        try:
+            _save_total_pieces(supabase, size["id"], body.total_pieces)
+        except Exception:
+            # Never leave a platter size the kitchen can't fulfill.
+            supabase.table("product_sizes").delete().eq("id", size["id"]).execute()
+            raise
     size["availability"] = "available"
-    size["total_pieces"] = None
+    size["total_pieces"] = body.total_pieces if is_bundle else None
     return size
 
 
@@ -409,11 +440,20 @@ def update_product_size(
     require_role(user, "manager", "executive", "employee")
     supabase = get_supabase()
 
-    existing = supabase.table("product_sizes").select("id").eq("id", size_id).maybe_single().execute()
+    existing = (supabase.table("product_sizes").select("*, products(is_bundle)")
+                .eq("id", size_id).maybe_single().execute())
     if not existing or not existing.data:
         raise HTTPException(status_code=404, detail="Product size not found")
 
+    is_bundle = bool((existing.data.get("products") or {}).get("is_bundle"))
     update_data = body.model_dump(exclude_unset=True)
+    total_pieces = update_data.pop("total_pieces", None)
+    if is_bundle and total_pieces:
+        _save_total_pieces(supabase, size_id, total_pieces)
+    if not update_data:
+        size = {k: v for k, v in existing.data.items() if k != "products"}
+        return {**size, "availability": "available",
+                "total_pieces": _total_pieces(supabase, [size_id]).get(size_id)}
     try:
         result = supabase.table("product_sizes").update(update_data).eq("id", size_id).execute()
     except APIError:
@@ -423,7 +463,7 @@ def update_product_size(
 
     size = result.data[0]
     size["availability"] = "available"
-    size["total_pieces"] = None
+    size["total_pieces"] = _total_pieces(supabase, [size_id]).get(size_id) if is_bundle else None
     return size
 
 
@@ -619,8 +659,9 @@ async def upload_product_image(
         .order("sort_order")
         .execute()
     )
+    pieces = _total_pieces(supabase, [s["id"] for s in sizes_result.data]) if product.get("is_bundle") else {}
     for s in sizes_result.data:
         s["availability"] = "available"
-        s["total_pieces"] = None
+        s["total_pieces"] = pieces.get(s["id"])
     product["sizes"] = sizes_result.data
     return product

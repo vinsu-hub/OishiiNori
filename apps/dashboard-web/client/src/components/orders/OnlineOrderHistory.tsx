@@ -9,7 +9,7 @@ import { eraseOnlineOrder, fetchOrderHistory, type OrderHistoryEntry } from '@/l
 import { useAuth } from '@/contexts/AuthContext';
 import { EraseOrderDialog } from '@/components/shared/EraseOrderDialog';
 import { orderHistoryDateIsoPH } from '@/lib/constants';
-import { formatCurrency, formatTimestamp12h } from '@/lib/utils';
+import { formatCurrency, formatDateTime12h, formatTimestamp12h } from '@/lib/utils';
 
 function statusLabel(order: OrderHistoryEntry): string {
   if (order.approval_status === 'rejected') return 'Declined';
@@ -41,7 +41,7 @@ function OnlineHistoryCard({ order, onDelete }: { order: OrderHistoryEntry; onDe
         <div className="flex items-start justify-between gap-2">
           <div>
             <p className="text-base font-bold">{order.order_number != null ? `Online #${order.order_number}` : 'Online order'}</p>
-            <p className="text-xs text-muted-foreground">{formatTimestamp12h(order.placed_at)}</p>
+            <p className="text-xs text-muted-foreground">{order.scheduled_for ? `For ${formatDateTime12h(order.scheduled_for)} · placed ${formatDateTime12h(order.placed_at)}` : formatTimestamp12h(order.placed_at)}</p>
           </div>
           <p className="text-lg font-bold">{formatCurrency(order.total_due)}</p>
         </div>
@@ -86,6 +86,7 @@ function OnlineHistoryCard({ order, onDelete }: { order: OrderHistoryEntry; onDe
             )}
           </ul>
           {order.customer_note && <p className="mt-2 italic text-muted-foreground">Note: {order.customer_note}</p>}
+          {order.rejected_reason && <p className="mt-2 text-destructive">Reason: {order.rejected_reason}</p>}
           {order.void_reason && <p className="mt-2 text-destructive">Reason: {order.void_reason}</p>}
           {order.payment_proof_url ? (
             <a href={order.payment_proof_url} target="_blank" rel="noopener noreferrer" className="mt-2 block">
@@ -138,7 +139,7 @@ export function OnlineOrderHistory() {
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
-    const sorted = [...orders].sort((a, b) => b.placed_at.localeCompare(a.placed_at));
+    const sorted = [...orders].sort((a, b) => b.sales_at.localeCompare(a.sales_at));
     if (!query) return sorted;
     return sorted.filter((order) => [
       String(order.order_number ?? ''), order.customer_name ?? '', order.customer_phone ?? '',
@@ -160,7 +161,7 @@ export function OnlineOrderHistory() {
         <Button type="button" variant="outline" onClick={load}><RefreshCw className="mr-2 h-4 w-4" aria-hidden />Refresh</Button>
       </div>
       <p className="text-sm text-muted-foreground">
-        {loading ? 'Loading…' : `${filtered.length} online order${filtered.length === 1 ? '' : 's'}`} · 10:00 PM the night before through 9:59 PM on this date.
+        {loading ? 'Loading…' : `${filtered.length} online order${filtered.length === 1 ? '' : 's'}`} · 10:00 PM the night before through 9:59 PM on this date. Scheduled orders are listed on their scheduled day.
       </p>
       {!loading && filtered.length === 0 ? (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No online orders on this date.</p>

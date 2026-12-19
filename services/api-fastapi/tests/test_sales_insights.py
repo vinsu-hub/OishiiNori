@@ -49,6 +49,8 @@ class Query:
 
 class DB:
     def __init__(self, transactions, items, digital_orders=None):
+        # transactions.sales_at is a generated column (migration 0091).
+        transactions = [{**t, "sales_at": t.get("scheduled_for") or t["opened_at"]} for t in transactions]
         self.rows = {"transactions": transactions, "transaction_items": items, "digital_orders": digital_orders or []}
 
     def table(self, name):
@@ -145,6 +147,33 @@ class SalesInsightsTests(unittest.TestCase):
         self.assertEqual(by_size["Small"]["revenue"], 10010)
         self.assertEqual(by_size["Large"]["quantity_sold"], 1)
         self.assertEqual(by_size["Large"]["revenue"], 20)
+
+    def test_advance_order_is_a_sale_on_its_pickup_day(self):
+        boat = {"id": "boat", "opened_at": "2026-10-05T05:00:00+00:00", "scheduled_for": "2026-10-09T08:30:00+00:00",
+                "total_amount": 3599, "order_type": "takeout", "order_source": "pos", "status": "open", "payment_status": "paid"}
+        items = [{"id": "i", "transaction_id": "boat", "product_size_id": "large", "quantity": 1, "unit_price": 3599,
+                  "product_sizes": {"product_id": "boat", "size_label": "124 pcs", "products": {"name": "Large Sushi Boat", "category": "Boat"}}}]
+        db = DB([boat], items)
+        app = FastAPI()
+        app.include_router(business_days.router)
+        app.dependency_overrides[get_current_user] = lambda: CurrentUser("test", "executive", "kitchen", "Test", [])
+        for day, sold in (("2026-10-05", 0), ("2026-10-09", 1)):
+            with patch.object(business_days, "get_supabase", return_value=db), \
+                 patch.object(sales_insights, "get_supabase", return_value=db):
+                report = TestClient(app).get(f"/business-days/{day}/items").json()
+                paid = self.client().get(f"/dashboard/sales-insights?period=day&anchor={day}").json()
+            self.assertEqual(sum(row["quantity_sold"] for row in report["items"]), sold)
+            self.assertEqual((paid["revenue"], paid["order_count"]), (3599 * sold, sold))
+
+    def test_paid_order_due_later_today_counts_today(self):
+        today = sales_insights.today_ph()
+        due = f"{today.isoformat()}T15:59:00+00:00"  # 11:59 PM Manila
+        row = {"id": "a", "opened_at": f"{today.isoformat()}T00:00:00+00:00", "scheduled_for": due, "total_amount": 500,
+               "order_type": "takeout", "order_source": "pos", "status": "open", "payment_status": "paid"}
+        with patch.object(sales_insights, "get_supabase", return_value=DB([row], [])):
+            data = self.client().get("/dashboard/sales-insights?period=day").json()
+        self.assertEqual(data["revenue"], 500)
+        self.assertEqual(sum(point["revenue"] for point in data["series"]), 500)
 
     def test_calendar_periods_and_future_anchor(self):
         self.assertEqual(sales_insights._period_dates("week", date(2026, 10, 8)), (date(2026, 10, 5), date(2026, 10, 12)))
