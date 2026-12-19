@@ -1636,8 +1636,8 @@ def list_transactions(
     user: CurrentUser = Depends(get_current_user),
 ):
     """`active_since` limits the list to orders still needing attention
-    (kitchen not completed, or payment unpaid) plus everything opened on or
-    after that PH date, so live boards don't load the whole order history."""
+    (kitchen not completed, or payment unpaid) plus everything opened or due
+    on or after that PH date, so live boards don't load the whole order history."""
     cache_key = tuple(str(v) for v in (on_date, status_filter, kitchen_status, advance_order_type,
                                        advance_from, advance_before, active_since))
     body = live_cache_get(cache_key)
@@ -1676,12 +1676,15 @@ def list_transactions(
     filters = []
     if on_date:
         start, end = ph_day_bounds_utc(on_date)
-        filters.append(lambda q: q.gte("opened_at", start).lte("opened_at", end))
+        # sales_at (0091): an advance order belongs to its pickup day.
+        filters.append(lambda q: q.gte("sales_at", start).lte("sales_at", end))
     if status_filter:
         filters.append(lambda q: q.eq("status", status_filter))
     if active_since:
         since_start, _ = ph_day_bounds_utc(active_since)
-        active = [f"opened_at.gte.{since_start}"]
+        # sales_at keeps an advance order punched days ago on today's boards
+        # after it's finished and paid.
+        active = [f"opened_at.gte.{since_start}", f"sales_at.gte.{since_start}"]
         if _kitchen_status_supported_check(supabase):
             active.append("kitchen_status.neq.completed")
         if _payment_status_supported_check(supabase):

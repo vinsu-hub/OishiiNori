@@ -125,7 +125,7 @@ export default function PosDeliveries() {
   const paidToday = useMemo(
     () =>
       transactions
-        .filter((t) => t.payment_status !== 'unpaid' && toIsoDatePH(t.opened_at) === todayIsoPH())
+        .filter((t) => t.payment_status !== 'unpaid' && toIsoDatePH(t.scheduled_for || t.opened_at) === todayIsoPH())
         .sort((a, b) => b.opened_at.localeCompare(a.opened_at)),
     [transactions]
   );

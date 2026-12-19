@@ -28,7 +28,7 @@ import {
   fetchTransactions,
   voidTransaction,
 } from '@/lib/api';
-import { formatCurrency, formatTimestamp12h } from '@/lib/utils';
+import { formatCurrency, formatDateTime12h, formatTimestamp12h } from '@/lib/utils';
 import { POLL_INTERVAL_MS, todayIsoPH } from '@/lib/constants';
 import { useVisiblePolling } from '@/hooks/useVisiblePolling';
 import { buildDigitalOrderLookup } from '@/lib/digitalOrderLookup';
@@ -190,9 +190,9 @@ export default function OrderQueue() {
           t.items.some((i) => (productNameById.get(i.product_size_id) || '').toLowerCase().includes(q))
       );
     }
-    const sorted = [...list].sort((a, b) =>
-      sortOrder === 'newest' ? b.opened_at.localeCompare(a.opened_at) : a.opened_at.localeCompare(b.opened_at)
-    );
+    // An advance order is listed on its pickup day, at its pickup time.
+    const at = (t: ApiTransaction) => new Date(t.scheduled_for || t.opened_at).getTime();
+    const sorted = [...list].sort((a, b) => (sortOrder === 'newest' ? at(b) - at(a) : at(a) - at(b)));
     return sorted;
   }, [transactions, statusFilter, searchQuery, productNameById, sortOrder]);
 
@@ -372,8 +372,10 @@ export default function OrderQueue() {
                   )}
                 </div>
                 <p className="text-sm text-muted-foreground">
-                  {t.items.length} item{t.items.length === 1 ? '' : 's'} -- opened{' '}
-                  {formatTimestamp12h(t.opened_at)}
+                  {t.items.length} item{t.items.length === 1 ? '' : 's'} --{' '}
+                  {t.scheduled_for
+                    ? `for ${formatDateTime12h(t.scheduled_for)} · punched ${formatDateTime12h(t.opened_at)}`
+                    : `opened ${formatTimestamp12h(t.opened_at)}`}
                 </p>
                 {(t.discount_amount > 0 || t.tax_amount > 0) && (
                   <p className="text-xs text-muted-foreground">
