@@ -203,6 +203,10 @@ export default function App() {
   // gates pressing an item to order (see openItem) and final submission.
   const [shopOpen, setShopOpen] = useState<boolean | null>(null);
   const [closedNoticeOpen, setClosedNoticeOpen] = useState(false);
+  // Staff switched off delivery/pickup for today (table QR orders still work).
+  const [onlinePaused, setOnlinePaused] = useState(false);
+  const pausedForChannel = onlinePaused && effectiveChannel !== 'dine_in_qr';
+  const orderingBlocked = (shopOpen === false || pausedForChannel) && !advanceMode;
   const [menuOpen, setMenuOpen] = useState(false);
   const [language, setLanguage] = useState<'EN' | '日本語'>('EN');
   const [customizeMode, setCustomizeMode] = useState(false);
@@ -237,7 +241,10 @@ export default function App() {
     function load() {
       fetchBusinessDayStatus()
         .then((status) => {
-          if (!cancelled) setShopOpen(status.is_open);
+          if (!cancelled) {
+            setShopOpen(status.is_open);
+            setOnlinePaused(!!status.online_orders_paused);
+          }
         })
         .catch(() => {
           // Leave whatever we last knew (or null) rather than flip to
@@ -428,7 +435,7 @@ export default function App() {
   }
 
   function openItem(product: ApiProduct) {
-    if (shopOpen === false && !advanceMode) {
+    if (orderingBlocked) {
       setClosedNoticeOpen(true);
       return;
     }
@@ -547,7 +554,7 @@ export default function App() {
   // delivery/pickup instead advances to the QR/account-details screen --
   // the order isn't created until proof of payment is uploaded.
   async function handlePlaceOrder() {
-    if (shopOpen === false && !advanceMode) {
+    if (orderingBlocked) {
       setClosedNoticeOpen(true);
       return;
     }
@@ -599,7 +606,7 @@ export default function App() {
   }
 
   async function handleSubmitWithProof() {
-    if (shopOpen === false && !advanceMode) {
+    if (orderingBlocked) {
       setClosedNoticeOpen(true);
       return;
     }
@@ -714,6 +721,11 @@ export default function App() {
               <img src="/logo.jpg" alt="Oishii Nori" className="brand-logo" style={{ width: 64, height: 64, margin: '0 auto 14px' }} />
               <p className="brand-kicker">YOUR SUSHI STORY</p>
               <h2>{advanceMode ? 'Plan your next craving.' : 'How will your story start?'}</h2>
+              {onlinePaused && (
+                <p role="status" style={{ background: '#fff4e5', color: '#8a4b00', borderRadius: 10, padding: '10px 12px', fontWeight: 600 }}>
+                  We're temporarily not accepting online orders for today. You can still schedule an order for another day.
+                </p>
+              )}
               <p>{advanceMode ? 'Choose delivery or pickup, then select your preferred date and time at checkout.' : 'How would you like to receive your order?'}</p>
               <button
                 className="primary-button"
@@ -871,6 +883,11 @@ export default function App() {
         </main>
       ) : (
         <main id="top">
+          {pausedForChannel && !advanceMode && (
+            <p role="status" style={{ margin: '12px 16px 0', background: '#fff4e5', color: '#8a4b00', borderRadius: 10, padding: '10px 14px', fontWeight: 600, textAlign: 'center' }}>
+              We're temporarily not accepting online orders for today. You can still schedule an order for another day.
+            </p>
+          )}
           <section className="hero" aria-label="Oishii Nori introduction">
             <div className="hero-copy">
               <p className="eyebrow">
@@ -1088,13 +1105,35 @@ export default function App() {
             className="item-modal"
             role="dialog"
             aria-modal="true"
-            aria-label="We're currently closed"
+            aria-label={pausedForChannel ? 'Not accepting online orders today' : "We're currently closed"}
             style={{ maxWidth: 340 }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-body" style={{ textAlign: 'center' }}>
-              <h2>We're currently closed</h2>
-              <p>Sorry, we're not accepting orders right now -- please check back during business hours.</p>
+              {pausedForChannel ? (
+                <>
+                  <h2>We're fully booked today</h2>
+                  <p>We're temporarily not accepting online orders for today. You can still schedule an order for another day.</p>
+                  {!advanceMode && (
+                    <button
+                      className="ghost-button"
+                      type="button"
+                      style={{ width: '100%', marginTop: 12 }}
+                      onClick={() => {
+                        setAdvanceMode(true);
+                        setClosedNoticeOpen(false);
+                      }}
+                    >
+                      Schedule for another day
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <h2>We're currently closed</h2>
+                  <p>Sorry, we're not accepting orders right now -- please check back during business hours.</p>
+                </>
+              )}
               <button className="primary-button" type="button" style={{ width: '100%', marginTop: 12 }} onClick={() => setClosedNoticeOpen(false)}>
                 Okay
               </button>

@@ -1901,6 +1901,8 @@ class BusinessSettingsOut(BaseModel):
     receipt_footer: str | None = None
     # First online order of the day gets this product size free (0078); None = off.
     first_order_promo_size_id: str | None = None
+    # PH date the "not accepting online orders" switch was turned on (0093).
+    online_orders_paused_on: date | None = None
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -1944,6 +1946,8 @@ class BusinessDayStatusOut(BaseModel):
     opened_at: datetime | None = None
     menu_confirmed: bool | None = None
     closed_shift_id: str | None = None
+    # Public status only: delivery/pickup orders for today are switched off.
+    online_orders_paused: bool = False
 
 
 RefundStatus = Literal["pending", "approved", "rejected"]
@@ -2297,3 +2301,7 @@ class KitchenPrinterStatusOut(BaseModel):
 
 # Forward reference to BundleFulfillmentLine (defined after it).
 TransactionItemResponse.model_rebuild()
+
+
+class OnlineOrdersPauseRequest(BaseModel):
+    paused: bool

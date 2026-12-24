@@ -36,7 +36,7 @@ from app.deps import get_supabase
 from app.ph_time import PH_UTC_OFFSET, ph_day_bounds_utc, today_ph
 from app.idempotency import check_idempotency_key, record_idempotency_key
 from app.rate_limit import client_ip, enforce_rate_limit, local_rate_limit, public_cache
-from app.routers.business_days import fetch_open_shift, is_open_today
+from app.routers.business_days import fetch_open_shift, is_open_today, online_orders_paused
 from app.routers.products import _list_products_data
 from app.routers.recipes import _get_recipe_data
 from app.routers.reservations import ADVANCE_ORDER_LEAD_MINUTES
@@ -59,6 +59,7 @@ from app.schemas import (
     MenuAddonOut,
     OnlineOrderItemsEditRequest,
     OnlineOrderPaymentChangeRequest,
+    OnlineOrdersPauseRequest,
     OnlineOrderScheduleRequest,
     ProductOut,
     RecipeItemOut,
@@ -252,6 +253,26 @@ def public_queue_display(request: Request):
     return result
 
 
+PAUSED_MESSAGE = ("We're temporarily not accepting online orders for today. "
+                  "You can still schedule an order for another day.")
+
+
+@router.post("/online-orders/pause")
+def set_online_orders_pause(body: OnlineOrdersPauseRequest, user: CurrentUser = Depends(get_current_user)):
+    """Any staff who can run the Online Orders board can switch online
+    ordering off for the rest of today, and back on."""
+    supabase = get_supabase()
+    try:
+        supabase.table("business_settings").update({
+            "online_orders_paused_on": today_ph().isoformat() if body.paused else None,
+            "updated_at": datetime.now(timezone.utc).isoformat(), "updated_by": user.id,
+        }).eq("id", 1).execute()
+    except APIError:
+        raise HTTPException(status_code=501, detail="Run migration 0093 first")
+    logger.info("online orders %s by %s", "paused" if body.paused else "resumed", user.id)
+    return {"paused": online_orders_paused(supabase)}
+
+
 @router.post("/public/orders", response_model=DigitalOrderStatusResponse)
 def submit_digital_order(body: CreateDigitalOrderRequest, request: Request):
     local_rate_limit(f"order-submit:{client_ip(request)}", limit=10, window_seconds=60)
@@ -289,6 +310,11 @@ def submit_digital_order(body: CreateDigitalOrderRequest, request: Request):
             raise HTTPException(status_code=400, detail="Advance orders can be scheduled at most 7 days ahead")
     elif not is_open_today(supabase):
         raise HTTPException(status_code=403, detail="The shop is currently closed")
+    # "Not accepting online orders for today": delivery and pickup for today
+    # are off; advance orders for another day and table QR orders still go in.
+    if body.order_channel != "dine_in_qr" and online_orders_paused(supabase):
+        if scheduled_for is None or (scheduled_for + PH_UTC_OFFSET).date() <= today_ph():
+            raise HTTPException(status_code=403, detail=PAUSED_MESSAGE)
 
     delivery_fee: float | None = None
     if body.order_channel == "dine_in_qr":

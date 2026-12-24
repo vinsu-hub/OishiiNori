@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { setOnlineOrdersPaused } from '@/lib/api';
 import { toast } from 'sonner';
 import { Banknote, Bike, CalendarClock, CreditCard, Gift, PackageCheck, PencilLine, Printer, ShoppingBag, Trash2 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
@@ -124,9 +125,15 @@ export function OnlineOrdersBoard({ onPendingCount }: { onPendingCount?: (count:
   const [paymentTarget, setPaymentTarget] = useState<ApiDigitalOrder | null>(null);
   const [itemsTarget, setItemsTarget] = useState<ApiDigitalOrder | null>(null);
   const [scheduleTarget, setScheduleTarget] = useState<ApiDigitalOrder | null>(null);
+  const [ordersPaused, setOrdersPaused] = useState(false);
+  const [pauseBusy, setPauseBusy] = useState(false);
 
   useEffect(() => {
-    fetchBusinessSettings().then((s) => setBusiness(receiptBusinessFromSettings(s))).catch(() => {});
+    fetchBusinessSettings().then((s) => {
+      setBusiness(receiptBusinessFromSettings(s));
+      const d = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      setOrdersPaused(s.online_orders_paused_on === d);
+    }).catch(() => {});
     fetchActivePaymentMethods().then((rows) => setOnlineMethods(rows.map((row) => row.name))).catch(() => {});
   }, []);
 
@@ -323,6 +330,38 @@ export function OnlineOrdersBoard({ onPendingCount }: { onPendingCount?: (count:
 
   return (
     <div className="space-y-3">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 ${
+          ordersPaused ? 'border-amber-500 bg-amber-50 text-amber-900' : ''
+        }`}
+      >
+        <p className="text-sm">
+          {ordersPaused
+            ? 'Online orders are paused for today. Customers see "temporarily not accepting online orders for today". Orders for other days and table QR orders still come in.'
+            : 'Online orders are open.'}
+        </p>
+        <Button
+          variant={ordersPaused ? 'default' : 'destructive'}
+          className="min-h-10"
+          disabled={pauseBusy}
+          onClick={async () => {
+            const next = !ordersPaused;
+            if (next && !window.confirm('Stop accepting delivery and pickup orders for the rest of today?')) return;
+            setPauseBusy(true);
+            try {
+              const r = await setOnlineOrdersPaused(next);
+              setOrdersPaused(r.paused);
+              toast.success(r.paused ? 'Online orders paused for today' : 'Online orders are open again');
+            } catch (e) {
+              toast.error(e instanceof Error ? e.message : 'Could not change online ordering');
+            } finally {
+              setPauseBusy(false);
+            }
+          }}
+        >
+          {ordersPaused ? 'Resume online orders' : 'Pause online orders for today'}
+        </Button>
+      </div>
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Online order stage">
         {STAGES.map((s) => (
           <Button

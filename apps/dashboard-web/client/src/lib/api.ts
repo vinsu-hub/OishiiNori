@@ -2374,6 +2374,13 @@ export interface ApiBusinessSettings {
   receipt_footer?: string | null;
   /** Free item for the first online order each day; null = promo off (0078). */
   first_order_promo_size_id?: string | null;
+  /** PH date "not accepting online orders" was switched on (0093). */
+  online_orders_paused_on?: string | null;
+}
+
+/** Switch delivery/pickup online orders off for the rest of today, or back on. */
+export function setOnlineOrdersPaused(paused: boolean): Promise<{ paused: boolean }> {
+  return request('/online-orders/pause', { method: 'POST', body: JSON.stringify({ paused }) });
 }
 
 export function fetchBusinessSettings(): Promise<ApiBusinessSettings> {

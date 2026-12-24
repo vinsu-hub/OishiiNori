@@ -143,6 +143,8 @@ export function fetchDeliveryFees(): Promise<DeliveryFee[]> {
 export interface BusinessDayStatus {
   business_date: string;
   is_open: boolean;
+  /** Delivery/pickup for today switched off by staff. */
+  online_orders_paused?: boolean;
 }
 
 export function fetchBusinessDayStatus(): Promise<BusinessDayStatus> {

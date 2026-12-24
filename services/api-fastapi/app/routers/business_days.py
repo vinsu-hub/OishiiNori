@@ -95,6 +95,19 @@ def is_open_today(supabase) -> bool:
     return _status_out(d, row)["is_open"]
 
 
+def online_orders_paused(supabase) -> bool:
+    """True while the "not accepting online orders for today" switch is on.
+    It stores the PH date it was turned on, so it lapses at midnight. False
+    before migration 0093."""
+    try:
+        res = (supabase.table("business_settings").select("online_orders_paused_on")
+               .eq("id", 1).maybe_single().execute())
+    except APIError:
+        return False
+    row = res.data if res else None
+    return bool(row) and row.get("online_orders_paused_on") == today_ph().isoformat()
+
+
 @router.get("/business-days/today", response_model=BusinessDayStatusOut)
 def get_today_status(user: CurrentUser = Depends(get_current_user)):
     """Any authenticated user -- the POS lock check needs this before a
@@ -119,7 +132,7 @@ def get_public_today_status(request: Request):
     d = today_ph()
     if not _business_days_supported_check(supabase):
         return _status_out(d, None)
-    return _status_out(d, fetch_open_shift(supabase))
+    return {**_status_out(d, fetch_open_shift(supabase)), "online_orders_paused": online_orders_paused(supabase)}
 
 
 @router.post("/business-days/open", response_model=BusinessDayStatusOut)
