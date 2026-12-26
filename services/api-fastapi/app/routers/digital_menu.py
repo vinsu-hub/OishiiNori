@@ -36,7 +36,7 @@ from app.deps import get_supabase
 from app.ph_time import PH_UTC_OFFSET, ph_day_bounds_utc, today_ph
 from app.idempotency import check_idempotency_key, record_idempotency_key
 from app.rate_limit import client_ip, enforce_rate_limit, local_rate_limit, public_cache
-from app.routers.business_days import fetch_open_shift, is_open_today, online_orders_paused
+from app.routers.business_days import fetch_open_shift, is_open_today, online_orders_closed_dates, online_orders_paused
 from app.routers.products import _list_products_data
 from app.routers.recipes import _get_recipe_data
 from app.routers.reservations import ADVANCE_ORDER_LEAD_MINUTES
@@ -59,6 +59,7 @@ from app.schemas import (
     MenuAddonOut,
     OnlineOrderItemsEditRequest,
     OnlineOrderPaymentChangeRequest,
+    OnlineOrdersClosedDatesRequest,
     OnlineOrdersPauseRequest,
     OnlineOrderScheduleRequest,
     ProductOut,
@@ -257,6 +258,28 @@ PAUSED_MESSAGE = ("We're temporarily not accepting online orders for today. "
                   "You can still schedule an order for another day.")
 
 
+def closed_date_message(day: date) -> str:
+    return (f"Online ordering is closed on {day.strftime('%B')} {day.day}. "
+            "Please choose another date.")
+
+
+@router.put("/online-orders/closed-dates")
+def set_online_orders_closed_dates(body: OnlineOrdersClosedDatesRequest, user: CurrentUser = Depends(get_current_user)):
+    """Managers set the dates with no online ordering (holidays)."""
+    require_role(user, "manager", "executive")
+    supabase = get_supabase()
+    dates = sorted({d.isoformat() for d in body.dates if d >= today_ph()})
+    try:
+        supabase.table("business_settings").update({
+            "online_orders_closed_dates": dates,
+            "updated_at": datetime.now(timezone.utc).isoformat(), "updated_by": user.id,
+        }).eq("id", 1).execute()
+    except APIError:
+        raise HTTPException(status_code=501, detail="Run migration 0094 first")
+    logger.info("online ordering closed dates set to %s by %s", dates, user.id)
+    return {"dates": online_orders_closed_dates(supabase)}
+
+
 @router.post("/online-orders/pause")
 def set_online_orders_pause(body: OnlineOrdersPauseRequest, user: CurrentUser = Depends(get_current_user)):
     """Any staff who can run the Online Orders board can switch online
@@ -312,8 +335,11 @@ def submit_digital_order(body: CreateDigitalOrderRequest, request: Request):
         raise HTTPException(status_code=403, detail="The shop is currently closed")
     # "Not accepting online orders for today": delivery and pickup for today
     # are off; advance orders for another day and table QR orders still go in.
-    if body.order_channel != "dine_in_qr" and online_orders_paused(supabase):
-        if scheduled_for is None or (scheduled_for + PH_UTC_OFFSET).date() <= today_ph():
+    if body.order_channel != "dine_in_qr":
+        order_day = (scheduled_for + PH_UTC_OFFSET).date() if scheduled_for else today_ph()
+        if order_day.isoformat() in online_orders_closed_dates(supabase):
+            raise HTTPException(status_code=403, detail=closed_date_message(order_day))
+        if order_day <= today_ph() and online_orders_paused(supabase):
             raise HTTPException(status_code=403, detail=PAUSED_MESSAGE)
 
     delivery_fee: float | None = None

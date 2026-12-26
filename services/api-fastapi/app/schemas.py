@@ -1903,6 +1903,7 @@ class BusinessSettingsOut(BaseModel):
     first_order_promo_size_id: str | None = None
     # PH date the "not accepting online orders" switch was turned on (0093).
     online_orders_paused_on: date | None = None
+    online_orders_closed_dates: list[date] = []
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -1948,6 +1949,8 @@ class BusinessDayStatusOut(BaseModel):
     closed_shift_id: str | None = None
     # Public status only: delivery/pickup orders for today are switched off.
     online_orders_paused: bool = False
+    # Upcoming dates with no online ordering at all (0094).
+    online_orders_closed_dates: list[date] = []
 
 
 RefundStatus = Literal["pending", "approved", "rejected"]
@@ -2305,3 +2308,7 @@ TransactionItemResponse.model_rebuild()
 
 class OnlineOrdersPauseRequest(BaseModel):
     paused: bool
+
+
+class OnlineOrdersClosedDatesRequest(BaseModel):
+    dates: list[date] = Field(max_length=60)

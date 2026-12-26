@@ -145,6 +145,8 @@ export interface BusinessDayStatus {
   is_open: boolean;
   /** Delivery/pickup for today switched off by staff. */
   online_orders_paused?: boolean;
+  /** Upcoming dates (YYYY-MM-DD) with no online ordering at all. */
+  online_orders_closed_dates?: string[];
 }
 
 export function fetchBusinessDayStatus(): Promise<BusinessDayStatus> {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { setOnlineOrdersPaused } from '@/lib/api';
+import { setOnlineOrdersClosedDates, setOnlineOrdersPaused } from '@/lib/api';
 import { toast } from 'sonner';
 import { Banknote, Bike, CalendarClock, CreditCard, Gift, PackageCheck, PencilLine, Printer, ShoppingBag, Trash2 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
@@ -127,12 +127,26 @@ export function OnlineOrdersBoard({ onPendingCount }: { onPendingCount?: (count:
   const [scheduleTarget, setScheduleTarget] = useState<ApiDigitalOrder | null>(null);
   const [ordersPaused, setOrdersPaused] = useState(false);
   const [pauseBusy, setPauseBusy] = useState(false);
+  const [closedDates, setClosedDates] = useState<string[]>([]);
+  const [newClosedDate, setNewClosedDate] = useState('');
+  const canEditClosedDates = user?.role === 'manager' || user?.role === 'executive';
+  const saveClosedDates = async (dates: string[]) => {
+    try {
+      const r = await setOnlineOrdersClosedDates(dates);
+      setClosedDates(r.dates);
+      setNewClosedDate('');
+      toast.success('Closed dates saved');
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not save closed dates');
+    }
+  };
 
   useEffect(() => {
     fetchBusinessSettings().then((s) => {
       setBusiness(receiptBusinessFromSettings(s));
       const d = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
       setOrdersPaused(s.online_orders_paused_on === d);
+      setClosedDates((s.online_orders_closed_dates ?? []).filter((x) => x >= d).sort());
     }).catch(() => {});
     fetchActivePaymentMethods().then((rows) => setOnlineMethods(rows.map((row) => row.name))).catch(() => {});
   }, []);
@@ -361,6 +375,28 @@ export function OnlineOrdersBoard({ onPendingCount }: { onPendingCount?: (count:
         >
           {ordersPaused ? 'Resume online orders' : 'Pause online orders for today'}
         </Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm">
+        <span className="font-medium">No online orders on:</span>
+        {closedDates.length === 0 && <span className="text-muted-foreground">no dates set</span>}
+        {closedDates.map((d) => (
+          <Badge key={d} variant="secondary" className="gap-1">
+            {new Date(`${d}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+            {canEditClosedDates && (
+              <button type="button" aria-label={`Remove ${d}`} className="ml-1" onClick={() => saveClosedDates(closedDates.filter((x) => x !== d))}>
+                ×
+              </button>
+            )}
+          </Badge>
+        ))}
+        {canEditClosedDates && (
+          <span className="flex items-center gap-2">
+            <Input type="date" className="h-9 w-auto" value={newClosedDate} onChange={(e) => setNewClosedDate(e.target.value)} />
+            <Button size="sm" variant="outline" disabled={!newClosedDate} onClick={() => saveClosedDates([...closedDates, newClosedDate])}>
+              Add date
+            </Button>
+          </span>
+        )}
       </div>
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Online order stage">
         {STAGES.map((s) => (

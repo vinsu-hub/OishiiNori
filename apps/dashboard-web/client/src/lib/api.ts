@@ -2376,6 +2376,13 @@ export interface ApiBusinessSettings {
   first_order_promo_size_id?: string | null;
   /** PH date "not accepting online orders" was switched on (0093). */
   online_orders_paused_on?: string | null;
+  /** Dates with no online ordering at all (0094). */
+  online_orders_closed_dates?: string[];
+}
+
+/** Replace the dates with no online ordering (managers). */
+export function setOnlineOrdersClosedDates(dates: string[]): Promise<{ dates: string[] }> {
+  return request('/online-orders/closed-dates', { method: 'PUT', body: JSON.stringify({ dates }) });
 }
 
 /** Switch delivery/pickup online orders off for the rest of today, or back on. */

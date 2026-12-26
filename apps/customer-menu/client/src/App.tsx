@@ -205,6 +205,8 @@ export default function App() {
   const [closedNoticeOpen, setClosedNoticeOpen] = useState(false);
   // Staff switched off delivery/pickup for today (table QR orders still work).
   const [onlinePaused, setOnlinePaused] = useState(false);
+  const [closedDates, setClosedDates] = useState<string[]>([]);
+  const closedDatesText = formatClosedDates(closedDates);
   const pausedForChannel = onlinePaused && effectiveChannel !== 'dine_in_qr';
   const orderingBlocked = (shopOpen === false || pausedForChannel) && !advanceMode;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -244,6 +246,7 @@ export default function App() {
           if (!cancelled) {
             setShopOpen(status.is_open);
             setOnlinePaused(!!status.online_orders_paused);
+            setClosedDates(status.online_orders_closed_dates ?? []);
           }
         })
         .catch(() => {
@@ -513,6 +516,11 @@ export default function App() {
         setScheduleError('Choose a date and time between 30 minutes and 7 days from now.');
         return false;
       }
+      const day = scheduledLocal.slice(0, 10);
+      if (closedDates.includes(day)) {
+        setScheduleError(`Online ordering is closed on ${formatClosedDates([day])}. Please choose another date.`);
+        return false;
+      }
       setScheduleError('');
     }
     return true;
@@ -721,6 +729,11 @@ export default function App() {
               <img src="/logo.jpg" alt="Oishii Nori" className="brand-logo" style={{ width: 64, height: 64, margin: '0 auto 14px' }} />
               <p className="brand-kicker">YOUR SUSHI STORY</p>
               <h2>{advanceMode ? 'Plan your next craving.' : 'How will your story start?'}</h2>
+              {closedDatesText && (
+                <p role="status" style={{ background: '#fff4e5', color: '#8a4b00', borderRadius: 10, padding: '10px 12px', fontWeight: 600 }}>
+                  Online ordering is closed on {closedDatesText}. Orders for those dates can't be placed.
+                </p>
+              )}
               {onlinePaused && (
                 <p role="status" style={{ background: '#fff4e5', color: '#8a4b00', borderRadius: 10, padding: '10px 12px', fontWeight: 600 }}>
                   We're temporarily not accepting online orders for today. You can still schedule an order for another day.
@@ -883,6 +896,11 @@ export default function App() {
         </main>
       ) : (
         <main id="top">
+          {closedDatesText && effectiveChannel !== 'dine_in_qr' && (
+            <p role="status" style={{ margin: '12px 16px 0', background: '#fff4e5', color: '#8a4b00', borderRadius: 10, padding: '10px 14px', fontWeight: 600, textAlign: 'center' }}>
+              Online ordering is closed on {closedDatesText}. Orders for those dates can't be placed.
+            </p>
+          )}
           {pausedForChannel && !advanceMode && (
             <p role="status" style={{ margin: '12px 16px 0', background: '#fff4e5', color: '#8a4b00', borderRadius: 10, padding: '10px 14px', fontWeight: 600, textAlign: 'center' }}>
               We're temporarily not accepting online orders for today. You can still schedule an order for another day.
@@ -1424,7 +1442,10 @@ export default function App() {
                             setScheduleError('');
                           }}
                         />
-                        <small id="schedule-help">Available from 30 minutes to 7 days from now.</small>
+                        <small id="schedule-help">
+                          Available from 30 minutes to 7 days from now.
+                          {closedDatesText && ` Closed for online orders on ${closedDatesText}.`}
+                        </small>
                         {scheduleError && <small id="schedule-error" className="field-error" role="alert">{scheduleError}</small>}
                       </label>
                     )}
@@ -1957,4 +1978,14 @@ function OrderStatusView({
       </div>
     </section>
   );
+}
+
+/** "December 31 and January 1" from YYYY-MM-DD strings. */
+function formatClosedDates(days: string[]): string {
+  const names = days.map((d) => {
+    const [y, m, day] = d.split('-').map(Number);
+    return new Date(y, m - 1, day).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+  });
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }

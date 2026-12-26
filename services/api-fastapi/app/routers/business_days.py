@@ -95,17 +95,29 @@ def is_open_today(supabase) -> bool:
     return _status_out(d, row)["is_open"]
 
 
-def online_orders_paused(supabase) -> bool:
-    """True while the "not accepting online orders for today" switch is on.
-    It stores the PH date it was turned on, so it lapses at midnight. False
-    before migration 0093."""
+def _online_settings(supabase) -> dict:
+    # select("*") so this works before migrations 0093/0094 too.
     try:
-        res = (supabase.table("business_settings").select("online_orders_paused_on")
-               .eq("id", 1).maybe_single().execute())
+        res = supabase.table("business_settings").select("*").eq("id", 1).maybe_single().execute()
     except APIError:
-        return False
-    row = res.data if res else None
-    return bool(row) and row.get("online_orders_paused_on") == today_ph().isoformat()
+        return {}
+    return (res.data if res else None) or {}
+
+
+def online_orders_closed_dates(supabase, row: dict | None = None) -> list[str]:
+    """Upcoming dates (ISO, PH) with no online ordering at all (0094)."""
+    row = _online_settings(supabase) if row is None else row
+    today = today_ph().isoformat()
+    return sorted({str(d) for d in (row.get("online_orders_closed_dates") or []) if str(d) >= today})
+
+
+def online_orders_paused(supabase, row: dict | None = None) -> bool:
+    """True while delivery/pickup for today is off: the "not accepting online
+    orders for today" switch (stores the PH date it was turned on, so it
+    lapses at midnight) or today is one of the closed dates."""
+    row = _online_settings(supabase) if row is None else row
+    today = today_ph().isoformat()
+    return row.get("online_orders_paused_on") == today or today in online_orders_closed_dates(supabase, row)
 
 
 @router.get("/business-days/today", response_model=BusinessDayStatusOut)
@@ -132,7 +144,10 @@ def get_public_today_status(request: Request):
     d = today_ph()
     if not _business_days_supported_check(supabase):
         return _status_out(d, None)
-    return {**_status_out(d, fetch_open_shift(supabase)), "online_orders_paused": online_orders_paused(supabase)}
+    row = _online_settings(supabase)
+    return {**_status_out(d, fetch_open_shift(supabase)),
+            "online_orders_paused": online_orders_paused(supabase, row),
+            "online_orders_closed_dates": online_orders_closed_dates(supabase, row)}
 
 
 @router.post("/business-days/open", response_model=BusinessDayStatusOut)
